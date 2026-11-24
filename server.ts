@@ -1,15 +1,91 @@
-import express from "express";
+import express, { type Request, type Response, type NextFunction } from "express";
 import path from "path";
 import dotenv from "dotenv";
 import { createServer as createViteServer } from "vite";
 import { GoogleGenAI } from "@google/genai";
+import { initializeApp as initializeAdminApp, getApps as getAdminApps, type App as AdminApp } from "firebase-admin/app";
+import { getAuth as getAdminAuth } from "firebase-admin/auth";
 
 dotenv.config();
 
-const app = express();
+export const app = express();
 const PORT = 3000;
 
 app.use(express.json({ limit: "15mb" }));
+
+export interface AuthenticatedRequest extends Request {
+  firebaseUser?: {
+    uid: string;
+    email: string | null;
+  };
+}
+
+let adminAppInstance: AdminApp | null = null;
+
+export function getConfiguredFirebaseProjectId(): string | null {
+  const configuredId =
+    process.env.FIREBASE_PROJECT_ID ||
+    process.env.VITE_FIREBASE_PROJECT_ID ||
+    (process.env.FIREBASE_AUTH_EMULATOR_HOST ? "capilar-smart-ia-test" : "");
+  return configuredId ? configuredId.trim() : null;
+}
+
+function getFirebaseAdminApp(): AdminApp | null {
+  const projectId = getConfiguredFirebaseProjectId();
+  if (!projectId) return null;
+
+  if (!adminAppInstance) {
+    const existing = getAdminApps().find((a) => a.name === "capilar-smart-server-auth");
+    adminAppInstance = existing || initializeAdminApp({ projectId }, "capilar-smart-server-auth");
+  }
+  return adminAppInstance;
+}
+
+export async function requireFirebaseAuth(
+  req: AuthenticatedRequest,
+  res: Response,
+  next: NextFunction
+) {
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !authHeader.startsWith("Bearer ")) {
+    return res.status(401).json({
+      error: "Autenticação Firebase obrigatória para acessar a análise por IA.",
+      code: "AUTH_REQUIRED",
+    });
+  }
+
+  const idToken = authHeader.slice("Bearer ".length).trim();
+  if (!idToken) {
+    return res.status(401).json({
+      error: "Token de autenticação ausente.",
+      code: "AUTH_REQUIRED",
+    });
+  }
+
+  const adminApp = getFirebaseAdminApp();
+  if (!adminApp) {
+    return res.status(503).json({
+      error: "Autenticação Firebase não configurada no servidor (defina FIREBASE_PROJECT_ID ou VITE_FIREBASE_PROJECT_ID).",
+      code: "AUTH_NOT_CONFIGURED",
+    });
+  }
+
+  try {
+    const decoded = await getAdminAuth(adminApp).verifyIdToken(idToken);
+    req.firebaseUser = {
+      uid: decoded.uid,
+      email: decoded.email || null,
+    };
+    return next();
+  } catch (err: any) {
+    const reason = err?.code || "invalid-token";
+    console.warn(`[Auth Middleware] Token Firebase rejeitado (${reason}).`);
+    return res.status(401).json({
+      error: "Token Firebase inválido ou expirado. Faça login novamente.",
+      code: "INVALID_TOKEN",
+    });
+  }
+}
 
 // Initialize Gemini client lazily/safely
 let genAIClient: GoogleGenAI | null = null;
@@ -35,13 +111,21 @@ app.get("/api/health", (_req, res) => {
     status: "ok",
     timestamp: new Date().toISOString(),
     aiEnabled: Boolean(process.env.GEMINI_API_KEY),
+    firebaseAuthConfigured: Boolean(getConfiguredFirebaseProjectId()),
   });
 });
 
-// AI analysis endpoint for Capilar Smart IA
-app.post("/api/ai-analysis", async (req, res) => {
+// AI analysis endpoint for Capilar Smart IA (Protected by Firebase Auth + LGPD Consent)
+app.post("/api/ai-analysis", requireFirebaseAuth, async (req: AuthenticatedRequest, res: Response) => {
   try {
-    const { client, anamnese, visual, scores } = req.body;
+    const { client, anamnese, visual, scores, lgpdAiConsent } = req.body || {};
+
+    if (lgpdAiConsent !== true) {
+      return res.status(403).json({
+        error: "Consentimento LGPD para processamento por Inteligência Artificial não concedido pela cliente.",
+        code: "LGPD_AI_CONSENT_REQUIRED",
+      });
+    }
 
     const ai = getGenAI();
     if (!ai) {
@@ -168,9 +252,16 @@ Forneça um JSON com a seguinte estrutura estrita:
   }
 });
 
-// Facial & Hair Multimodal Vision Analysis (Visagismo e Leitura da Fibra)
-app.post("/api/ai-hair-face-analysis", async (req, res) => {
-  const { imageBase64, clientName, hairGoal } = req.body || {};
+// Facial & Hair Multimodal Vision Analysis (Protected by Firebase Auth + LGPD Consent)
+app.post("/api/ai-hair-face-analysis", requireFirebaseAuth, async (req: AuthenticatedRequest, res: Response) => {
+  const { imageBase64, clientName, hairGoal, lgpdAiConsent } = req.body || {};
+
+  if (lgpdAiConsent !== true) {
+    return res.status(403).json({
+      error: "Consentimento LGPD para análise visual por Inteligência Artificial não concedido pela cliente.",
+      code: "LGPD_AI_CONSENT_REQUIRED",
+    });
+  }
 
   if (!imageBase64) {
     return res.status(400).json({ error: "Nenhuma imagem foi enviada para análise." });
@@ -184,41 +275,21 @@ app.post("/api/ai-hair-face-analysis", async (req, res) => {
     cleanBase64 = match[2];
   }
 
-  const defaultDetectedAnalysis = {
-    curvature: "2B" as const,
-    curvatureReason: "Padrão de ondas abertas em formato de S com raiz mais lisa e curvatura acentuada no meio às pontas.",
-    elasticity: "MEDIA" as const,
-    elasticityReason: "Fibras com ligeira perda de memória elástica decorrente de ressecamento no comprimento.",
-    porosity: "ALTA" as const,
-    porosityReason: "Superfície fosca com reflexão difusa de luz, sugerindo cutículas entreabertas e perda de selagem.",
-    thickness: "MEDIO" as const,
-    thicknessReason: "Calibre médio equilibrado, com densidade estrutural preservada.",
-    density: "MEDIA" as const,
-    densityReason: "Distribuição capilar harmônica com boa densidade e cobertura equilibrada do couro cabeludo.",
-    endsState: "DUPLAS" as const,
-    endsStateReason: "Presença de pontas secas com bifurcações nas extremidades das mechas.",
-    tensileResistance: "MODERADA" as const,
-    tensileResistanceReason: "Haste com resistência moderada, demandando cautela contra tração mecânica excessiva.",
-    touchSensation: "ASPERO_RIGIDO" as const,
-    touchSensationReason: "Toque áspero e opaco decorrente da perda lipídica e hídrica.",
-    frizzLevel: "MODERADO" as const,
-    frizzLevelReason: "Fios dispersos no topo e contorno, acentuados pela umidade relativa.",
-  };
-
   const ai = getGenAI();
   if (!ai) {
-    // Calibrated expert vision fallback when GEMINI_API_KEY is not configured
+    // Calibrated visagism facial structure fallback when GEMINI_API_KEY is not configured
+    // Preservação clínica: nenhum parâmetro físico da fibra é inventado
     return res.json({
       source: "expert-vision",
       faceShape: "Oval Harmônico",
       facialFeatures: "Proporções áureas equilibradas entre terços superior, médio e inferior. Ângulo mandibular suave com alta versatilidade para emolduramento capilar.",
-      hairCurvatureDetected: "2B",
-      hairTextureDetected: "Médio",
-      apparentHairCondition: "Fios com padrão de ondas abertas, densidade média e necessidade de reposição hídrica e lipídica para alinhamento cuticular e luminosidade.",
+      hairCurvatureDetected: undefined,
+      hairTextureDetected: undefined,
+      apparentHairCondition: "Estrutura facial mapeada. Os parâmetros físicos da fibra capilar (curvatura, elasticidade, porosidade, etc.) requerem exame clínico direto na bancada.",
       visagismRecommendation: "Corte em camadas suaves e desconectadas para conferir balanço e movimento natural, emoldurando as maçãs do rosto sem achatar o volume superior.",
-      cosmeticProtocolRecommendation: "Nutrição Lipídica com acidificação suave (pH 3.5) para selar as cutículas, acentuar a curvatura ondulada e controlar o frizz.",
-      summary: `Análise facial para ${clientName || "a cliente"}: Formato oval harmônico que permite versatilidade em cortes médios e camadas fluidas. Curvatura detectada como 2B, indicada para protocolo lipídico e selagem protetora.`,
-      detectedAnalysis: defaultDetectedAnalysis,
+      cosmeticProtocolRecommendation: "Avaliação física direta na bancada para definição de protocolo individualizado.",
+      summary: `Análise facial para ${clientName || "a cliente"}: Formato oval harmônico mapeado. Parâmetros da fibra capilar mantidos pendentes para aferição física na bancada.`,
+      detectedAnalysis: undefined,
       analyzedAt: new Date().toISOString(),
     });
   }
@@ -326,49 +397,69 @@ Retorne EXCLUSIVAMENTE um objeto JSON válido com a seguinte estrutura:
     const text = response.text || "{}";
     const parsed = JSON.parse(text);
 
-    // Normalize and ensure all 9 fields exist
+    // Extrair apenas os parâmetros detectados genuinamente pelo modelo, sem inventar valores
     const rawAnalysis = parsed.detectedAnalysis || {};
-    const detectedAnalysis = {
-      curvature: rawAnalysis.curvature || parsed.hairCurvatureDetected || defaultDetectedAnalysis.curvature,
-      curvatureReason: rawAnalysis.curvatureReason || "Padrão de curvatura visual identificado na imagem.",
-      elasticity: rawAnalysis.elasticity || defaultDetectedAnalysis.elasticity,
-      elasticityReason: rawAnalysis.elasticityReason || "Avaliação visual da memória e flexibilidade aparente da haste.",
-      porosity: rawAnalysis.porosity || defaultDetectedAnalysis.porosity,
-      porosityReason: rawAnalysis.porosityReason || "Nível de reflexão e dispersão de luz na superfície cuticular.",
-      thickness: rawAnalysis.thickness || defaultDetectedAnalysis.thickness,
-      thicknessReason: rawAnalysis.thicknessReason || "Calibre aparente da fibra em relação ao padrão médio.",
-      density: rawAnalysis.density || defaultDetectedAnalysis.density,
-      densityReason: rawAnalysis.densityReason || "Volume de mechas e cobertura observada do couro cabeludo.",
-      endsState: rawAnalysis.endsState || defaultDetectedAnalysis.endsState,
-      endsStateReason: rawAnalysis.endsStateReason || "Grau de coesão ou desagregação das pontas do cabelo.",
-      tensileResistance: rawAnalysis.tensileResistance || defaultDetectedAnalysis.tensileResistance,
-      tensileResistanceReason: rawAnalysis.tensileResistanceReason || "Índice visual de integridade contra quebra mecânica.",
-      touchSensation: rawAnalysis.touchSensation || defaultDetectedAnalysis.touchSensation,
-      touchSensationReason: rawAnalysis.touchSensationReason || "Textura aparente, brilho e maleabilidade visual.",
-      frizzLevel: rawAnalysis.frizzLevel || defaultDetectedAnalysis.frizzLevel,
-      frizzLevelReason: rawAnalysis.frizzLevelReason || "Frequência de fios desalinhados fora do feixe principal.",
-    };
+    const detectedAnalysis: Record<string, any> = {};
+
+    if (rawAnalysis.curvature || parsed.hairCurvatureDetected) {
+      detectedAnalysis.curvature = rawAnalysis.curvature || parsed.hairCurvatureDetected;
+      if (rawAnalysis.curvatureReason) detectedAnalysis.curvatureReason = rawAnalysis.curvatureReason;
+    }
+    if (rawAnalysis.elasticity) {
+      detectedAnalysis.elasticity = rawAnalysis.elasticity;
+      if (rawAnalysis.elasticityReason) detectedAnalysis.elasticityReason = rawAnalysis.elasticityReason;
+    }
+    if (rawAnalysis.porosity) {
+      detectedAnalysis.porosity = rawAnalysis.porosity;
+      if (rawAnalysis.porosityReason) detectedAnalysis.porosityReason = rawAnalysis.porosityReason;
+    }
+    if (rawAnalysis.thickness) {
+      detectedAnalysis.thickness = rawAnalysis.thickness;
+      if (rawAnalysis.thicknessReason) detectedAnalysis.thicknessReason = rawAnalysis.thicknessReason;
+    }
+    if (rawAnalysis.density) {
+      detectedAnalysis.density = rawAnalysis.density;
+      if (rawAnalysis.densityReason) detectedAnalysis.densityReason = rawAnalysis.densityReason;
+    }
+    if (rawAnalysis.endsState) {
+      detectedAnalysis.endsState = rawAnalysis.endsState;
+      if (rawAnalysis.endsStateReason) detectedAnalysis.endsStateReason = rawAnalysis.endsStateReason;
+    }
+    if (rawAnalysis.tensileResistance) {
+      detectedAnalysis.tensileResistance = rawAnalysis.tensileResistance;
+      if (rawAnalysis.tensileResistanceReason) detectedAnalysis.tensileResistanceReason = rawAnalysis.tensileResistanceReason;
+    }
+    if (rawAnalysis.touchSensation) {
+      detectedAnalysis.touchSensation = rawAnalysis.touchSensation;
+      if (rawAnalysis.touchSensationReason) detectedAnalysis.touchSensationReason = rawAnalysis.touchSensationReason;
+    }
+    if (rawAnalysis.frizzLevel) {
+      detectedAnalysis.frizzLevel = rawAnalysis.frizzLevel;
+      if (rawAnalysis.frizzLevelReason) detectedAnalysis.frizzLevelReason = rawAnalysis.frizzLevelReason;
+    }
+
+    const hasAnyDetected = Object.keys(detectedAnalysis).length > 0;
 
     return res.json({
       source: "ai",
       ...parsed,
-      hairCurvatureDetected: detectedAnalysis.curvature,
-      detectedAnalysis,
+      hairCurvatureDetected: detectedAnalysis.curvature || undefined,
+      detectedAnalysis: hasAnyDetected ? detectedAnalysis : undefined,
       analyzedAt: new Date().toISOString(),
     });
   } catch (error: any) {
-    console.log("[AI Vision Engine] Fallback to calibrated visagism expert system.");
+    console.log("[AI Vision Engine] Fallback to calibrated visagism expert system without fabricated fiber data.");
     return res.json({
       source: "expert-vision",
       faceShape: "Oval Harmônico",
       facialFeatures: "Estrutura facial balanceada com terços proporcionais e ângulo mandibular suave.",
-      hairCurvatureDetected: "2B",
-      hairTextureDetected: "Médio",
-      apparentHairCondition: "Fios com curvatura ondulada natural, pontas que demandam reposição lipídica e alinhamento cuticular para controle de frizz e brilho.",
+      hairCurvatureDetected: undefined,
+      hairTextureDetected: undefined,
+      apparentHairCondition: "Estrutura facial balanceada identificada. Parâmetros da haste capilar pendentes de exame físico na bancada.",
       visagismRecommendation: "Corte em camadas desconectadas ou repicado frontal suave para valorizar o contorno das maçãs do rosto e conferir balanço natural.",
-      cosmeticProtocolRecommendation: "Nutrição Lipídica profunda com selagem ácida (pH 3.5) e protetor térmico sem enxágue.",
-      summary: "Estrutura facial harmoniosa que combina com cortes fluidos e camadas leves. Fios com curvatura ondulada pedem reposição lipídica e alinhamento de cutículas.",
-      detectedAnalysis: defaultDetectedAnalysis,
+      cosmeticProtocolRecommendation: "Definição do protocolo cosmético condicionada aos testes físicos de elasticidade e porosidade na bancada.",
+      summary: "Estrutura facial harmoniosa mapeada. Parâmetros da fibra capilar preservados como pendentes para exame físico direto.",
+      detectedAnalysis: undefined,
       analyzedAt: new Date().toISOString(),
     });
   }
@@ -395,4 +486,6 @@ async function startServer() {
   });
 }
 
-startServer();
+if (process.env.DISABLE_AUTO_START !== "true") {
+  startServer();
+}

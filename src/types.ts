@@ -138,6 +138,11 @@ export interface ClientData {
   notes?: string;
   archived?: boolean; // Se o cadastro está arquivado
   archivedAt?: string;
+  lgpdConsentGranted?: boolean; // Consentimento explícito LGPD para cadastro e prontuário
+  lgpdConsentGrantedAt?: string; // Timestamp ISO do consentimento cadastral
+  lgpdConsentVersion?: string; // Versão do termo LGPD aceito no cadastro
+  lgpdAiConsent?: boolean; // Consentimento autônomo para análise assistida por IA
+  lgpdAiConsentAt?: string; // Timestamp ISO do consentimento para IA
   createdAt: string;
 }
 
@@ -153,23 +158,23 @@ export interface AnamneseData {
 }
 
 export interface DetectedCapillaryAnalysis {
-  curvature: CurvatureType;
+  curvature?: CurvatureType;
   curvatureReason?: string;
-  elasticity: ElasticityTest;
+  elasticity?: ElasticityTest;
   elasticityReason?: string;
-  porosity: PorosityTest;
+  porosity?: PorosityTest;
   porosityReason?: string;
-  thickness: StrandThickness;
+  thickness?: StrandThickness;
   thicknessReason?: string;
-  density: HairDensity;
+  density?: HairDensity;
   densityReason?: string;
-  endsState: EndsState;
+  endsState?: EndsState;
   endsStateReason?: string;
-  tensileResistance: TensileResistance;
+  tensileResistance?: TensileResistance;
   tensileResistanceReason?: string;
-  touchSensation: TouchSensation;
+  touchSensation?: TouchSensation;
   touchSensationReason?: string;
-  frizzLevel: FrizzLevel;
+  frizzLevel?: FrizzLevel;
   frizzLevelReason?: string;
 }
 
@@ -188,12 +193,12 @@ export interface FacialHairAnalysisResult {
 }
 
 export interface VisualAnalysisData {
-  curvature: CurvatureType;
-  thickness: StrandThickness;
-  density: HairDensity;
-  elasticity: ElasticityTest;
-  porosity: PorosityTest;
-  endsState: EndsState;
+  curvature?: CurvatureType;
+  thickness?: StrandThickness;
+  density?: HairDensity;
+  elasticity?: ElasticityTest;
+  porosity?: PorosityTest;
+  endsState?: EndsState;
   tensileResistance?: TensileResistance; // Resistência à tração mecânica
   touchSensation?: TouchSensation; // Toque e aspecto da fibra
   frizzLevel?: FrizzLevel; // Frizz
@@ -243,6 +248,9 @@ export interface ScoringResult {
   recommendedTreatmentObjective: string; // Objetivo recomendado para o tratamento
   professionalObservations?: string;
   insufficientDataWarnings?: string[]; // Avisos de dados insuficientes
+  isPartialAssessment?: boolean; // Verdadeiro se houver parâmetros pendentes de avaliação física
+  pendingParametersCount?: number; // Total de parâmetros pendentes
+  pendingParametersLabels?: string[]; // Lista dos parâmetros pendentes
   evolutionComparison?: {
     hasPrevious: boolean;
     previousDate?: string;
@@ -414,7 +422,7 @@ export interface AiEvaluationResponse {
   salonStepByStep?: string;
   cronogramaSchedule?: string[];
   homeCareTip?: string;
-  source?: 'ai' | 'engine' | 'ai-raw';
+  source?: 'ai' | 'engine' | 'expert-system' | 'ai-raw';
 }
 
 export interface FullEvaluationRecord {

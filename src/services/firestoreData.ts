@@ -51,6 +51,11 @@ const sanitizeClientForFirestore = (client: ClientData, professionalId: string) 
   if (client.notes && client.notes.trim()) payload.notes = client.notes.trim().slice(0, 3000);
   if (typeof client.archived === 'boolean') payload.archived = client.archived;
   if (client.archivedAt) payload.archivedAt = client.archivedAt;
+  if (typeof client.lgpdConsentGranted === 'boolean') payload.lgpdConsentGranted = client.lgpdConsentGranted;
+  if (client.lgpdConsentGrantedAt) payload.lgpdConsentGrantedAt = client.lgpdConsentGrantedAt.slice(0, 50);
+  if (client.lgpdConsentVersion) payload.lgpdConsentVersion = client.lgpdConsentVersion.slice(0, 50);
+  if (typeof client.lgpdAiConsent === 'boolean') payload.lgpdAiConsent = client.lgpdAiConsent;
+  if (client.lgpdAiConsentAt) payload.lgpdAiConsentAt = client.lgpdAiConsentAt.slice(0, 50);
   payload.updatedAt = new Date().toISOString();
 
   return payload;
@@ -174,6 +179,11 @@ export const fetchClientsFromFirestore = async (professionalId: string): Promise
         notes: data.notes || '',
         archived: Boolean(data.archived),
         archivedAt: data.archivedAt || undefined,
+        lgpdConsentGranted: typeof data.lgpdConsentGranted === 'boolean' ? data.lgpdConsentGranted : undefined,
+        lgpdConsentGrantedAt: data.lgpdConsentGrantedAt || undefined,
+        lgpdConsentVersion: data.lgpdConsentVersion || undefined,
+        lgpdAiConsent: typeof data.lgpdAiConsent === 'boolean' ? data.lgpdAiConsent : undefined,
+        lgpdAiConsentAt: data.lgpdAiConsentAt || undefined,
         createdAt: data.createdAt || new Date().toISOString(),
       });
     });
@@ -206,22 +216,158 @@ export const saveClientToFirestore = async (
   }
 };
 
+export interface CascadeDeleteResult {
+  success: boolean;
+  clientId: string;
+  evaluationsDeleted: number;
+  photosDeleted: number;
+  consentsDeleted: number;
+  clientDocDeleted: boolean;
+  errors: string[];
+}
+
+/**
+ * Exclusão em Cascata Coordenada de Cliente (Firestore + Firebase Storage):
+ * 1. Valida se a profissional é proprietária legítima (isolamento por UID).
+ * 2. Localiza todas as fotos vinculadas da cliente e remove os arquivos físicos do Storage (full, thumb, orig).
+ * 3. Remove os metadados das fotos na coleção /photos.
+ * 4. Remove todas as avaliações da cliente na coleção /evaluations.
+ * 5. Remove os termos de consentimento na coleção /consents.
+ * 6. Remove o documento cadastral em /clients/{clientId}.
+ * 7. Reporta falhas parciais detalhadamente sem falso positivo.
+ */
+export const deleteClientCascade = async (
+  clientId: string,
+  professionalId: string,
+  storageDeleteFn?: (photo: ClientPhotoRecord, profId: string) => Promise<unknown>
+): Promise<CascadeDeleteResult> => {
+  const dbInstance = requireDb();
+  if (!professionalId) throw new Error('deleteClientCascade: professionalId é obrigatório.');
+  if (!clientId) throw new Error('deleteClientCascade: clientId é obrigatório.');
+
+  const result: CascadeDeleteResult = {
+    success: true,
+    clientId,
+    evaluationsDeleted: 0,
+    photosDeleted: 0,
+    consentsDeleted: 0,
+    clientDocDeleted: false,
+    errors: [],
+  };
+
+  // 1. Verificar titularidade do cliente antes de prosseguir
+  try {
+    const clientRef = doc(dbInstance, 'clients', clientId);
+    const clientSnap = await getDoc(clientRef);
+    if (clientSnap.exists()) {
+      const data = clientSnap.data();
+      if (data.professionalId !== professionalId) {
+        throw new Error('Acesso negado: este cliente pertence a outra profissional.');
+      }
+    }
+  } catch (err: unknown) {
+    const msg = (err as Error)?.message || String(err);
+    result.errors.push(`Verificação de cliente: ${msg}`);
+    result.success = false;
+    throw err;
+  }
+
+  // 2. Localizar e expurgar fotos físicas do Storage e metadados no Firestore
+  try {
+    const photosQuery = query(
+      collection(dbInstance, 'photos'),
+      where('professionalId', '==', professionalId),
+      where('clientId', '==', clientId)
+    );
+    const photosSnap = await getDocs(photosQuery);
+
+    for (const photoDoc of photosSnap.docs) {
+      const photoData = { ...photoDoc.data(), id: photoDoc.id } as ClientPhotoRecord;
+      try {
+        if (storageDeleteFn) {
+          await storageDeleteFn(photoData, professionalId);
+        }
+        await deleteDoc(doc(dbInstance, 'photos', photoDoc.id));
+        result.photosDeleted++;
+      } catch (photoErr: unknown) {
+        const msg = (photoErr as Error)?.message || String(photoErr);
+        result.errors.push(`Foto ${photoDoc.id}: ${msg}`);
+      }
+    }
+  } catch (photosErr: unknown) {
+    const msg = (photosErr as Error)?.message || String(photosErr);
+    result.errors.push(`Consulta de fotos: ${msg}`);
+  }
+
+  // 3. Localizar e remover avaliações vinculadas
+  try {
+    const evalsQuery = query(
+      collection(dbInstance, 'evaluations'),
+      where('professionalId', '==', professionalId),
+      where('clientId', '==', clientId)
+    );
+    const evalsSnap = await getDocs(evalsQuery);
+    for (const evalDoc of evalsSnap.docs) {
+      try {
+        await deleteDoc(doc(dbInstance, 'evaluations', evalDoc.id));
+        result.evaluationsDeleted++;
+      } catch (evalErr: unknown) {
+        const msg = (evalErr as Error)?.message || String(evalErr);
+        result.errors.push(`Avaliação ${evalDoc.id}: ${msg}`);
+      }
+    }
+  } catch (evalsErr: unknown) {
+    const msg = (evalsErr as Error)?.message || String(evalsErr);
+    result.errors.push(`Consulta de avaliações: ${msg}`);
+  }
+
+  // 4. Localizar e remover termos de consentimento
+  try {
+    const consentsQuery = query(
+      collection(dbInstance, 'consents'),
+      where('professionalId', '==', professionalId),
+      where('clientId', '==', clientId)
+    );
+    const consentsSnap = await getDocs(consentsQuery);
+    for (const consentDoc of consentsSnap.docs) {
+      try {
+        await deleteDoc(doc(dbInstance, 'consents', consentDoc.id));
+        result.consentsDeleted++;
+      } catch (consentErr: unknown) {
+        const msg = (consentErr as Error)?.message || String(consentErr);
+        result.errors.push(`Consentimento ${consentDoc.id}: ${msg}`);
+      }
+    }
+  } catch (consentsErr: unknown) {
+    const msg = (consentsErr as Error)?.message || String(consentsErr);
+    result.errors.push(`Consulta de consentimentos: ${msg}`);
+  }
+
+  // 5. Excluir o documento do cliente
+  try {
+    const clientRef = doc(dbInstance, 'clients', clientId);
+    await deleteDoc(clientRef);
+    result.clientDocDeleted = true;
+  } catch (clientDelErr: unknown) {
+    const msg = (clientDelErr as Error)?.message || String(clientDelErr);
+    result.errors.push(`Documento cliente ${clientId}: ${msg}`);
+    result.success = false;
+  }
+
+  if (result.errors.length > 0) {
+    result.success = false;
+  }
+
+  return result;
+};
+
 export const deleteClientFromFirestore = async (
   clientId: string,
   professionalId: string
 ): Promise<void> => {
-  const dbInstance = requireDb();
-  if (!professionalId) throw new Error('deleteClientFromFirestore: professionalId é obrigatório.');
-
-  try {
-    const ref = doc(dbInstance, 'clients', clientId);
-    await deleteDoc(ref);
-  } catch (error) {
-    throw handleFirestoreError(error, {
-      operation: 'delete',
-      collection: 'clients',
-      documentId: clientId,
-    });
+  const cascadeRes = await deleteClientCascade(clientId, professionalId);
+  if (!cascadeRes.success && !cascadeRes.clientDocDeleted) {
+    throw new Error(`Falha na exclusão do cliente: ${cascadeRes.errors.join('; ')}`);
   }
 };
 

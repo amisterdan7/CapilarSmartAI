@@ -13,6 +13,7 @@
     "test:auth": "tsx tests/auth_service.test.ts",
     "test:isolation": "tsx tests/multi_tenant_isolation.test.ts",
     "test:storage": "tsx tests/storage_isolation.test.ts",
+    "test:ai-auth": "firebase emulators:exec --project capilar-smart-ia-test --only auth \"npx tsx tests/ai_auth_and_session.test.ts\"",
     "test:security": "firebase emulators:exec --only firestore,storage \"npx tsx tests/security_rules.test.ts\"",
     "test:security:static": "tsx scripts/run_security_suite.ts"
   },
@@ -23,6 +24,7 @@
     "dotenv": "^17.2.3",
     "express": "^4.21.2",
     "firebase": "^13.1.0",
+    "firebase-admin": "^14.5.1",
     "lucide-react": "^0.546.0",
     "motion": "^12.23.24",
     "react": "^19.0.1",

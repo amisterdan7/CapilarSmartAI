@@ -33,6 +33,10 @@ interface StepResultadoProps {
   visual: VisualAnalysisData;
   scores: ScoringResult;
   aiInsights?: AiEvaluationResponse;
+  aiNotice?: string | null;
+  isAuthenticated?: boolean;
+  onGrantAiConsent?: () => void;
+  onOpenAuthModal?: () => void;
   onGenerateAiAnalysis: () => Promise<void>;
   isLoadingAi: boolean;
   onBack: () => void;
@@ -46,6 +50,10 @@ export const StepResultado: React.FC<StepResultadoProps> = ({
   visual,
   scores,
   aiInsights,
+  aiNotice,
+  isAuthenticated = false,
+  onGrantAiConsent,
+  onOpenAuthModal,
   onGenerateAiAnalysis,
   isLoadingAi,
   onBack,
@@ -409,8 +417,23 @@ export const StepResultado: React.FC<StepResultadoProps> = ({
               <Sparkles className="w-4 h-4" />
             </div>
             <div>
-              <h3 className="text-sm sm:text-base font-bold text-white flex items-center gap-2">
-                Parecer Técnico Inteligente • CAPILAR SMART IA
+              <h3 className="text-sm sm:text-base font-bold text-white flex items-center gap-2 flex-wrap">
+                <span>Parecer Técnico Inteligente • CAPILAR SMART IA</span>
+                {aiInsights?.source === 'ai' || aiInsights?.source === 'ai-raw' ? (
+                  <span
+                    data-testid="ai-source-badge"
+                    className="px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wider bg-cyan-500/15 text-cyan-300 border border-cyan-500/40"
+                  >
+                    Gemini IA (Nuvem)
+                  </span>
+                ) : (
+                  <span
+                    data-testid="ai-source-badge"
+                    className="px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wider bg-amber-500/15 text-amber-300 border border-amber-500/40"
+                  >
+                    Motor Local (Fallback)
+                  </span>
+                )}
               </h3>
               <p className="text-[11px] sm:text-xs text-[#f72585]">
                 Síntese cosmetológica gerada com base nos dados do atendimento
@@ -428,6 +451,48 @@ export const StepResultado: React.FC<StepResultadoProps> = ({
             <span>{isLoadingAi ? 'Gerando Análise...' : 'Atualizar com IA'}</span>
           </button>
         </div>
+
+        {(!isAuthenticated || !client.lgpdAiConsent || aiNotice) && (
+          <div className="p-3.5 rounded-xl bg-[#060913] border border-amber-500/30 text-xs space-y-2">
+            {!isAuthenticated && (
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-amber-200">
+                <span>
+                  <strong>Login Firebase necessário para Gemini em nuvem:</strong> Entre na sua conta profissional para solicitar parecer externo. Atualmente exibindo motor local.
+                </span>
+                {onOpenAuthModal && (
+                  <button
+                    type="button"
+                    onClick={onOpenAuthModal}
+                    className="shrink-0 px-3 py-1.5 rounded-lg bg-[#f72585] hover:brightness-110 text-white font-bold text-xs cursor-pointer"
+                  >
+                    Fazer Login
+                  </button>
+                )}
+              </div>
+            )}
+            {isAuthenticated && !client.lgpdAiConsent && (
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-amber-200">
+                <span>
+                  <strong>Consentimento LGPD para IA não autorizado:</strong> A cliente não autorizou processamento por IA no cadastro. Exibindo apenas motor local.
+                </span>
+                {onGrantAiConsent && (
+                  <button
+                    type="button"
+                    onClick={onGrantAiConsent}
+                    className="shrink-0 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs cursor-pointer"
+                  >
+                    Autorizar IA (LGPD)
+                  </button>
+                )}
+              </div>
+            )}
+            {aiNotice && (
+              <p className="text-[11px] text-slate-300 border-t border-[#182136] pt-1.5">
+                {aiNotice}
+              </p>
+            )}
+          </div>
+        )}
 
         {isLoadingAi ? (
           <div className="p-8 text-center space-y-3">

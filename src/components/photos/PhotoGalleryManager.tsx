@@ -38,6 +38,7 @@ import {
   fetchConsentRecordsByClient,
   revokeConsentInFirestore,
 } from '../../services/firestoreData';
+import { isFirebaseConfigured } from '../../services/firebase';
 
 interface PhotoGalleryManagerProps {
   client: ClientData;
@@ -83,13 +84,39 @@ export const PhotoGalleryManager: React.FC<PhotoGalleryManagerProps> = ({
     treinamentoIa: false,
   });
 
-  // Estado de Upload
+  // Estado de Upload & Feedback LGPD
   const [isUploading, setIsUploading] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
   const [selectedUploadCategory, setSelectedUploadCategory] = useState<PhotoCategory>('TRICOSCOPIA_COURO');
   const [notesInput, setNotesInput] = useState('');
   const [isDeletingId, setIsDeletingId] = useState<string | null>(null);
+  const [photoPendingDelete, setPhotoPendingDelete] = useState<ClientPhotoRecord | null>(null);
+  const [feedbackNotice, setFeedbackNotice] = useState<{ type: 'error' | 'warning' | 'success'; message: string } | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const getLocalConsentsKey = () => `capilar_smart_user_${professionalId}_consents`;
+
+  const readLocalConsents = (): ConsentLGPDRecord[] => {
+    try {
+      const raw = localStorage.getItem(getLocalConsentsKey());
+      if (!raw) return [];
+      const all = JSON.parse(raw) as ConsentLGPDRecord[];
+      return all.filter((c) => c.clientId === client.id && c.professionalId === professionalId);
+    } catch {
+      return [];
+    }
+  };
+
+  const writeLocalConsent = (record: ConsentLGPDRecord) => {
+    try {
+      const raw = localStorage.getItem(getLocalConsentsKey());
+      const all: ConsentLGPDRecord[] = raw ? JSON.parse(raw) : [];
+      const updated = [record, ...all.filter((c) => c.id !== record.id)];
+      localStorage.setItem(getLocalConsentsKey(), JSON.stringify(updated));
+    } catch {
+      // ignore
+    }
+  };
 
   // Carrega fotos e consentimentos da cliente
   const loadData = async () => {
@@ -97,7 +124,9 @@ export const PhotoGalleryManager: React.FC<PhotoGalleryManagerProps> = ({
     try {
       const [fetchedPhotos, fetchedConsents] = await Promise.all([
         fetchClientPhotosWithOfflineSupport(client.id, professionalId),
-        fetchConsentRecordsByClient(client.id, professionalId),
+        isFirebaseConfigured()
+          ? fetchConsentRecordsByClient(client.id, professionalId)
+          : Promise.resolve(readLocalConsents()),
       ]);
       setPhotos(fetchedPhotos);
       setConsents(fetchedConsents);
@@ -120,7 +149,10 @@ export const PhotoGalleryManager: React.FC<PhotoGalleryManagerProps> = ({
   // Submissão de Novo Consentimento LGPD (Sem presunção)
   const handleSaveConsent = async () => {
     if (!consentForm.prontuario && !consentForm.divulgacao && !consentForm.treinamentoIa) {
-      alert('Selecione ao menos uma finalidade específica autorizada pela cliente.');
+      setFeedbackNotice({
+        type: 'warning',
+        message: 'Selecione ao menos uma finalidade específica autorizada pela cliente.',
+      });
       return;
     }
 
@@ -138,23 +170,49 @@ export const PhotoGalleryManager: React.FC<PhotoGalleryManagerProps> = ({
     };
 
     try {
-      await saveConsentRecordToFirestore(newConsent, professionalId);
+      if (isFirebaseConfigured()) {
+        await saveConsentRecordToFirestore(newConsent, professionalId);
+      } else {
+        writeLocalConsent(newConsent);
+      }
       setConsents((prev) => [newConsent, ...prev]);
       setIsConsentModalOpen(false);
+      setFeedbackNotice({
+        type: 'success',
+        message: 'Termo LGPD registrado no prontuário da cliente.',
+      });
     } catch (err) {
       console.error('[Consent] Erro ao gravar consentimento:', err);
-      alert('Falha ao registrar consentimento no Firestore.');
+      setFeedbackNotice({
+        type: 'error',
+        message: 'Falha ao registrar consentimento na nuvem. Verifique a conexão e tente novamente.',
+      });
     }
   };
 
   // Revogação de Consentimento LGPD
   const handleRevokeConsent = async (consentId: string) => {
     if (!revocationReasonInput.trim()) {
-      alert('Informe o motivo da revogação formal.');
+      setFeedbackNotice({
+        type: 'warning',
+        message: 'Informe o motivo formal da revogação declarado pela cliente.',
+      });
       return;
     }
     try {
-      await revokeConsentInFirestore(consentId, professionalId, revocationReasonInput.trim());
+      if (isFirebaseConfigured()) {
+        await revokeConsentInFirestore(consentId, professionalId, revocationReasonInput.trim());
+      } else {
+        const existing = readLocalConsents().find((c) => c.id === consentId);
+        if (existing) {
+          writeLocalConsent({
+            ...existing,
+            revoked: true,
+            revokedAt: new Date().toISOString(),
+            revocationReason: revocationReasonInput.trim(),
+          });
+        }
+      }
       setConsents((prev) =>
         prev.map((c) =>
           c.id === consentId
@@ -164,30 +222,49 @@ export const PhotoGalleryManager: React.FC<PhotoGalleryManagerProps> = ({
       );
       setIsRevokingConsent(false);
       setRevocationReasonInput('');
+      setFeedbackNotice({
+        type: 'warning',
+        message: 'Consentimento LGPD revogado formalmente. Novos uploads fotográficos ficam bloqueados até nova autorização.',
+      });
     } catch (err) {
       console.error('[Consent] Erro ao revogar consentimento:', err);
-      alert('Falha ao registrar a revogação.');
+      setFeedbackNotice({
+        type: 'error',
+        message: 'Falha ao registrar a revogação do consentimento.',
+      });
     }
   };
 
-  // Upload de Imagem
+  const handleAttachButtonClick = () => {
+    if (!activeConsent || activeConsent.revoked || !activeConsent.prontuarioConsent) {
+      setFeedbackNotice({
+        type: 'warning',
+        message: 'Bloqueio LGPD: É obrigatório registrar o Termo de Consentimento para Prontuário antes de anexar fotografias.',
+      });
+      setIsConsentModalOpen(true);
+      return;
+    }
+    fileInputRef.current?.click();
+  };
+
+  // Upload de Imagem (Com bloqueio rígido se não houver consentimento LGPD para prontuário)
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
 
-    // Se a cliente não possui consentimento para prontuário, avisa a profissional
-    if (!activeConsent?.prontuarioConsent) {
-      const proceed = confirm(
-        'Aviso LGPD: Não há termo formal assinado de uso de imagem para prontuário desta cliente. Deseja registrar o consentimento agora antes de salvar a fotografia?'
-      );
-      if (proceed) {
-        setIsConsentModalOpen(true);
-        return;
-      }
+    if (!activeConsent || activeConsent.revoked || !activeConsent.prontuarioConsent) {
+      if (fileInputRef.current) fileInputRef.current.value = '';
+      setFeedbackNotice({
+        type: 'warning',
+        message: 'Upload bloqueado pela LGPD: registre o consentimento de imagem para prontuário antes de salvar a foto.',
+      });
+      setIsConsentModalOpen(true);
+      return;
     }
 
     setIsUploading(true);
     setUploadProgress(10);
+    setFeedbackNotice(null);
 
     try {
       const uploadedRecord = await uploadClinicalPhoto({
@@ -197,16 +274,23 @@ export const PhotoGalleryManager: React.FC<PhotoGalleryManagerProps> = ({
         category: selectedUploadCategory,
         evaluationId: currentEvaluationId,
         notes: notesInput.trim() || undefined,
-        consentRecordId: activeConsent?.id,
+        consentRecordId: activeConsent.id,
         onProgress: (p) => setUploadProgress(p),
       });
 
       setPhotos((prev) => [uploadedRecord, ...prev]);
       setNotesInput('');
       if (fileInputRef.current) fileInputRef.current.value = '';
+      setFeedbackNotice({
+        type: 'success',
+        message: 'Fotografia salva com vínculo ao termo LGPD ativo.',
+      });
     } catch (err) {
       console.error('[PhotoGallery] Falha ao enviar foto:', err);
-      alert('Não foi possível concluir o upload. A foto foi salva no armazenamento local para sincronização posterior.');
+      setFeedbackNotice({
+        type: 'warning',
+        message: 'Não foi possível concluir o envio para a nuvem. A imagem foi armazenada na fila offline isolada da profissional.',
+      });
     } finally {
       setIsUploading(false);
       setUploadProgress(0);
@@ -215,21 +299,25 @@ export const PhotoGalleryManager: React.FC<PhotoGalleryManagerProps> = ({
 
   // Exclusão Coordenada
   const handleDeletePhoto = async (photo: ClientPhotoRecord) => {
-    const confirmDelete = confirm(
-      'Confirmação de Exclusão Coordenada:\n\nEsta fotografia e todos os seus arquivos associados (otimizado, miniatura e original) serão permanentemente removidos do Firebase Storage e do prontuário no Firestore.\n\nDeseja prosseguir?'
-    );
-    if (!confirmDelete) return;
-
     setIsDeletingId(photo.id);
+    setFeedbackNotice(null);
     try {
       await coordinatedDeletePhoto(photo, professionalId);
       setPhotos((prev) => prev.filter((p) => p.id !== photo.id));
       if (inspectingPhoto?.id === photo.id) {
         setInspectingPhoto(null);
       }
+      setPhotoPendingDelete(null);
+      setFeedbackNotice({
+        type: 'success',
+        message: 'Fotografia e arquivos associados excluídos permanentemente.',
+      });
     } catch (err) {
       console.error('[PhotoGallery] Erro na exclusão coordenada:', err);
-      alert('Falha durante a exclusão coordenada. A pendência foi registrada para reconciliação segura.');
+      setFeedbackNotice({
+        type: 'error',
+        message: 'Falha durante a exclusão coordenada. A pendência foi registrada para reconciliação segura.',
+      });
     } finally {
       setIsDeletingId(null);
     }
@@ -332,7 +420,8 @@ export const PhotoGalleryManager: React.FC<PhotoGalleryManagerProps> = ({
             </select>
 
             <button
-              onClick={() => fileInputRef.current?.click()}
+              type="button"
+              onClick={handleAttachButtonClick}
               disabled={isUploading}
               className="px-4 py-2 rounded-xl bg-[#f72585] hover:bg-[#d91a70] text-white text-xs font-semibold shadow-lg shadow-[#f72585]/20 flex items-center gap-2 transition-all cursor-pointer disabled:opacity-50"
             >
@@ -366,6 +455,52 @@ export const PhotoGalleryManager: React.FC<PhotoGalleryManagerProps> = ({
               className="bg-[#f72585] h-full transition-all duration-300 rounded-full"
               style={{ width: `${uploadProgress}%` }}
             />
+          </div>
+        )}
+
+        {feedbackNotice && (
+          <div
+            className={`p-3 rounded-xl border text-xs flex items-center justify-between gap-3 ${
+              feedbackNotice.type === 'error'
+                ? 'bg-rose-950/50 border-rose-500/40 text-rose-200'
+                : feedbackNotice.type === 'warning'
+                ? 'bg-amber-950/50 border-amber-500/40 text-amber-200'
+                : 'bg-emerald-950/50 border-emerald-500/40 text-emerald-200'
+            }`}
+          >
+            <span>{feedbackNotice.message}</span>
+            <button
+              type="button"
+              onClick={() => setFeedbackNotice(null)}
+              className="text-xs opacity-75 hover:opacity-100 cursor-pointer"
+            >
+              ✕
+            </button>
+          </div>
+        )}
+
+        {photoPendingDelete && (
+          <div className="p-3.5 rounded-xl bg-rose-950/60 border border-rose-500/40 text-xs text-rose-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <span>
+              Confirmar exclusão permanente desta fotografia (Storage + Firestore)? Esta ação não pode ser desfeita.
+            </span>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setPhotoPendingDelete(null)}
+                className="px-3 py-1.5 rounded-lg border border-slate-600 text-slate-200 hover:bg-slate-800 cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={isDeletingId === photoPendingDelete.id}
+                onClick={() => handleDeletePhoto(photoPendingDelete)}
+                className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-semibold cursor-pointer disabled:opacity-50"
+              >
+                {isDeletingId === photoPendingDelete.id ? 'Excluindo...' : 'Excluir Definitivamente'}
+              </button>
+            </div>
           </div>
         )}
       </div>
@@ -476,7 +611,8 @@ export const PhotoGalleryManager: React.FC<PhotoGalleryManagerProps> = ({
                       </a>
 
                       <button
-                        onClick={() => handleDeletePhoto(photo)}
+                        type="button"
+                        onClick={() => setPhotoPendingDelete(photo)}
                         disabled={isDeleting}
                         title="Excluir do prontuário (Exclusão Coordenada)"
                         className="p-1.5 rounded-lg text-slate-400 hover:text-rose-400 hover:bg-rose-950/40 transition-colors cursor-pointer"
@@ -597,11 +733,13 @@ export const PhotoGalleryManager: React.FC<PhotoGalleryManagerProps> = ({
               </div>
 
               <button
+                type="button"
                 onClick={() => handleDeletePhoto(inspectingPhoto)}
-                className="px-3 py-1.5 rounded-xl border border-rose-800 bg-rose-950/60 hover:bg-rose-900 text-rose-300 text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
+                disabled={isDeletingId === inspectingPhoto.id}
+                className="px-3 py-1.5 rounded-xl border border-rose-800 bg-rose-950/60 hover:bg-rose-900 text-rose-300 text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
               >
                 <Trash2 className="w-3.5 h-3.5" />
-                <span>Excluir Definitivamente</span>
+                <span>{isDeletingId === inspectingPhoto.id ? 'Excluindo...' : 'Excluir Definitivamente'}</span>
               </button>
             </div>
           </div>

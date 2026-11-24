@@ -37,6 +37,11 @@ export const StepCadastro: React.FC<StepCadastroProps> = ({
     hairGoal: currentClient?.hairGoal || '',
     notes: currentClient?.notes || '',
     archived: currentClient?.archived || false,
+    lgpdConsentGranted: Boolean(currentClient?.lgpdConsentGranted),
+    lgpdConsentGrantedAt: currentClient?.lgpdConsentGrantedAt,
+    lgpdConsentVersion: currentClient?.lgpdConsentVersion || '2026.1-CADASTRO-LGPD',
+    lgpdAiConsent: Boolean(currentClient?.lgpdAiConsent),
+    lgpdAiConsentAt: currentClient?.lgpdAiConsentAt,
     createdAt: currentClient?.createdAt || new Date().toISOString(),
   });
 
@@ -59,9 +64,23 @@ export const StepCadastro: React.FC<StepCadastroProps> = ({
       setErrorMessage('Por favor, informe o telefone/WhatsApp de contato da cliente.');
       return;
     }
+    if (!formData.lgpdConsentGranted) {
+      setErrorMessage('É obrigatório confirmar o consentimento LGPD da cliente para registrar e armazenar o prontuário.');
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    const clientToSave: ClientData = {
+      ...formData,
+      lgpdConsentGranted: true,
+      lgpdConsentGrantedAt: formData.lgpdConsentGrantedAt || nowIso,
+      lgpdConsentVersion: formData.lgpdConsentVersion || '2026.1-CADASTRO-LGPD',
+      lgpdAiConsent: Boolean(formData.lgpdAiConsent),
+      lgpdAiConsentAt: formData.lgpdAiConsent ? (formData.lgpdAiConsentAt || nowIso) : undefined,
+    };
 
     setErrorMessage(null);
-    onSaveClient(formData);
+    onSaveClient(clientToSave);
     setHasSaved(true);
     setTimeout(() => {
       onContinue();
@@ -215,6 +234,66 @@ export const StepCadastro: React.FC<StepCadastroProps> = ({
               onChange={(e) => setFormData({ ...formData, notes: e.target.value })}
               className="w-full px-4 py-3 rounded-xl bg-[#060913] border border-[#1f283d] text-slate-100 placeholder-slate-400 text-base sm:text-sm focus:outline-none focus:border-[#f72585] focus:ring-1 focus:ring-[#f72585] min-h-[48px]"
             />
+          </div>
+
+          {/* Consentimentos LGPD (Lei 13.709/2018) */}
+          <div className="pt-3 border-t border-[#162035] space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-bold uppercase tracking-wider text-slate-200">
+                Consentimentos LGPD (Lei nº 13.709/2018)
+              </span>
+              <span className="text-[10px] text-slate-400">
+                Finalidades independentes • Sem consentimento presumido
+              </span>
+            </div>
+
+            <label className="flex items-start gap-3 p-3.5 rounded-xl bg-[#060913] border border-[#1f283d] hover:border-[#f72585]/40 transition-colors cursor-pointer">
+              <input
+                id="input-lgpd-registration-consent"
+                type="checkbox"
+                checked={Boolean(formData.lgpdConsentGranted)}
+                onChange={(e) =>
+                  setFormData({
+                    ...formData,
+                    lgpdConsentGranted: e.target.checked,
+                    lgpdConsentGrantedAt: e.target.checked ? (formData.lgpdConsentGrantedAt || new Date().toISOString()) : undefined,
+                  })
+                }
+                className="mt-0.5 w-4 h-4 rounded border-slate-600 accent-[#f72585] shrink-0 cursor-pointer"
+              />
+              <div className="text-xs space-y-0.5">
+                <span className="font-semibold text-white block">
+                  1. Consentimento para Cadastro e Prontuário Capilar *
+                </span>
+                <p className="text-slate-400 leading-relaxed">
+                  Confirmo que a cliente autorizou o registro e armazenamento seguro dos dados cadastrais e avaliações capilares para acompanhamento técnico no salão.
+                </p>
+              </div>
+            </label>
+
+            <label className="flex items-start gap-3 p-3.5 rounded-xl bg-[#060913] border border-[#1f283d] hover:border-cyan-500/40 transition-colors cursor-pointer">
+              <input
+                id="input-lgpd-ai-consent"
+                type="checkbox"
+                checked={Boolean(formData.lgpdAiConsent)}
+                onChange={(e) =>
+                  setFormData({
+                    ...formData,
+                    lgpdAiConsent: e.target.checked,
+                    lgpdAiConsentAt: e.target.checked ? new Date().toISOString() : undefined,
+                  })
+                }
+                className="mt-0.5 w-4 h-4 rounded border-slate-600 accent-cyan-500 shrink-0 cursor-pointer"
+              />
+              <div className="text-xs space-y-0.5">
+                <span className="font-semibold text-slate-100 block">
+                  2. Autorização Opcional para Análise Assistida por Inteligência Artificial (Gemini)
+                </span>
+                <p className="text-slate-400 leading-relaxed">
+                  Autorizo o envio técnico dos dados da anamnese e imagens de análise para processamento por Inteligência Artificial em nuvem (opcional; sem esta opção, o sistema utilizará apenas o motor local).
+                </p>
+              </div>
+            </label>
           </div>
         </div>
 

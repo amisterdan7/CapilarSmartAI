@@ -21,6 +21,11 @@ interface StepAnaliseVisualProps {
   data: VisualAnalysisData;
   clientName?: string;
   hairGoal?: string;
+  isAuthenticated?: boolean;
+  getIdToken?: () => Promise<string | null>;
+  lgpdAiConsent?: boolean;
+  onGrantAiConsent?: () => void;
+  onOpenAuthModal?: () => void;
   onChange: (data: VisualAnalysisData) => void;
   onBack: () => void;
   onContinue: () => void;
@@ -31,6 +36,11 @@ export const StepAnaliseVisual: React.FC<StepAnaliseVisualProps> = ({
   data,
   clientName,
   hairGoal,
+  isAuthenticated = false,
+  getIdToken,
+  lgpdAiConsent = false,
+  onGrantAiConsent,
+  onOpenAuthModal,
   onChange,
   onBack,
   onContinue,
@@ -44,40 +54,19 @@ export const StepAnaliseVisual: React.FC<StepAnaliseVisualProps> = ({
   const detected = data.facialAnalysis?.detectedAnalysis;
 
   const handleAdvance = () => {
-    if (!data.curvature) {
-      if (data.facialAnalysis?.detectedAnalysis?.curvature) {
-        const detectedData = data.facialAnalysis.detectedAnalysis;
-        onChange({
-          ...data,
-          curvature: detectedData.curvature,
-          thickness: detectedData.thickness || data.thickness || 'MEDIO',
-          elasticity: detectedData.elasticity || data.elasticity || 'MEDIA',
-          porosity: detectedData.porosity || data.porosity || 'MEDIA',
-          density: detectedData.density || data.density || 'MEDIA',
-          endsState: detectedData.endsState || data.endsState || 'RESSECADAS',
-          tensileResistance: detectedData.tensileResistance || data.tensileResistance || 'MODERADA',
-          touchSensation: detectedData.touchSensation || data.touchSensation || 'ASPERO_RIGIDO',
-          frizzLevel: detectedData.frizzLevel || data.frizzLevel || 'MODERADO',
-        });
-        setValidationError(null);
-        onContinue();
-        return;
-      }
-      setValidationError('Por favor, tire uma foto com a câmera ou carregue uma imagem para a leitura automática da fibra capilar por IA.');
-      return;
-    }
-
-    // Preenche automaticamente quaisquer campos secundários ausentes para garantir o cálculo perfeito
+    const detectedData = data.facialAnalysis?.detectedAnalysis;
+    // Preserva apenas valores genuínos selecionados pelo profissional ou detectados pela IA, sem fallbacks fictícios
     const updatedData: VisualAnalysisData = {
       ...data,
-      thickness: data.thickness || detected?.thickness || 'MEDIO',
-      elasticity: data.elasticity || detected?.elasticity || 'MEDIA',
-      porosity: data.porosity || detected?.porosity || 'MEDIA',
-      density: data.density || detected?.density || 'MEDIA',
-      endsState: data.endsState || detected?.endsState || 'RESSECADAS',
-      tensileResistance: data.tensileResistance || detected?.tensileResistance || 'MODERADA',
-      touchSensation: data.touchSensation || detected?.touchSensation || 'ASPERO_RIGIDO',
-      frizzLevel: data.frizzLevel || detected?.frizzLevel || 'MODERADO',
+      curvature: data.curvature || detectedData?.curvature,
+      thickness: data.thickness || detectedData?.thickness,
+      elasticity: data.elasticity || detectedData?.elasticity,
+      porosity: data.porosity || detectedData?.porosity,
+      density: data.density || detectedData?.density,
+      endsState: data.endsState || detectedData?.endsState,
+      tensileResistance: data.tensileResistance || detectedData?.tensileResistance,
+      touchSensation: data.touchSensation || detectedData?.touchSensation,
+      frizzLevel: data.frizzLevel || detectedData?.frizzLevel,
     };
 
     onChange(updatedData);
@@ -132,6 +121,11 @@ export const StepAnaliseVisual: React.FC<StepAnaliseVisualProps> = ({
         currentVisualData={data}
         existingAnalysis={data.facialAnalysis}
         existingImage={data.facialAnalysisImage}
+        isAuthenticated={isAuthenticated}
+        getIdToken={getIdToken}
+        lgpdAiConsent={lgpdAiConsent}
+        onGrantAiConsent={onGrantAiConsent}
+        onOpenAuthModal={onOpenAuthModal}
         onAnalysisComplete={(result, imageBase64) => {
           const detectedData = result.detectedAnalysis;
           onChange({
@@ -237,6 +231,11 @@ export const StepAnaliseVisual: React.FC<StepAnaliseVisualProps> = ({
               <span className="flex items-center gap-2">
                 <Layers className="w-4 h-4 text-[#f72585]" /> 1. Classificação da Curvatura (Tabela Internacional)
               </span>
+              {!data.curvature && (
+                <span className="text-[10px] px-2 py-0.5 rounded-full border border-slate-700 bg-slate-900/60 text-slate-400 font-medium normal-case tracking-normal">
+                  Pendente de avaliação
+                </span>
+              )}
               {detected?.curvature && (
                 <span className="text-[10px] px-2 py-0.5 rounded-full bg-[#f72585]/15 border border-[#f72585]/30 text-[#ff66b2] font-semibold flex items-center gap-1 normal-case tracking-normal">
                   <Sparkles className="w-2.5 h-2.5" /> IA Detectou: {detected.curvature}
@@ -273,7 +272,7 @@ export const StepAnaliseVisual: React.FC<StepAnaliseVisualProps> = ({
               <button
                 key={curv.code}
                 type="button"
-                onClick={() => onChange({ ...data, curvature: curv.code as CurvatureType })}
+                onClick={() => onChange({ ...data, curvature: isSelected ? undefined : (curv.code as CurvatureType) })}
                 className={`p-3 rounded-xl text-left border transition-all cursor-pointer flex flex-col justify-between ${
                   isSelected
                     ? 'bg-[#141c30] border-[#f72585] ring-2 ring-[#f72585]/60 shadow-[0_0_12px_rgba(247,37,133,0.3)]'
@@ -318,6 +317,11 @@ export const StepAnaliseVisual: React.FC<StepAnaliseVisualProps> = ({
                 <Activity className="w-4 h-4 text-[#f72585]" /> 2. Teste de Elasticidade
               </h3>
               <div className="flex items-center gap-1.5">
+                {!data.elasticity && (
+                  <span className="text-[10px] px-2 py-0.5 rounded-full border border-slate-700 bg-slate-900/60 text-slate-400 font-medium">
+                    Pendente
+                  </span>
+                )}
                 {detected?.elasticity && (
                   <span className="text-[10px] px-2 py-0.5 rounded-full bg-cyan-950/60 text-cyan-300 border border-cyan-800 font-semibold flex items-center gap-1">
                     <Sparkles className="w-2.5 h-2.5" /> IA: {detected.elasticity === 'SAUDAVEL' ? 'Saudável' : detected.elasticity === 'MEDIA' ? 'Média' : 'Crítico'}
@@ -362,7 +366,7 @@ export const StepAnaliseVisual: React.FC<StepAnaliseVisualProps> = ({
                 <button
                   key={el.id}
                   type="button"
-                  onClick={() => onChange({ ...data, elasticity: el.id as ElasticityTest })}
+                  onClick={() => onChange({ ...data, elasticity: isSelected ? undefined : (el.id as ElasticityTest) })}
                   className={`w-full p-3.5 rounded-xl text-left border transition-all cursor-pointer flex flex-col justify-between ${
                     isSelected
                       ? 'bg-[#141c30] border-[#f72585] ring-1 ring-[#f72585] shadow-[0_0_10px_rgba(247,37,133,0.25)]'
@@ -390,6 +394,11 @@ export const StepAnaliseVisual: React.FC<StepAnaliseVisualProps> = ({
                 <Sparkles className="w-4 h-4 text-[#f72585]" /> 3. Teste de Porosidade
               </h3>
               <div className="flex items-center gap-1.5">
+                {!data.porosity && (
+                  <span className="text-[10px] px-2 py-0.5 rounded-full border border-slate-700 bg-slate-900/60 text-slate-400 font-medium">
+                    Pendente
+                  </span>
+                )}
                 {detected?.porosity && (
                   <span className="text-[10px] px-2 py-0.5 rounded-full bg-amber-950/60 text-amber-300 border border-amber-800 font-semibold flex items-center gap-1">
                     <Sparkles className="w-2.5 h-2.5" /> IA: {detected.porosity}
@@ -431,7 +440,7 @@ export const StepAnaliseVisual: React.FC<StepAnaliseVisualProps> = ({
                 <button
                   key={por.id}
                   type="button"
-                  onClick={() => onChange({ ...data, porosity: por.id as PorosityTest })}
+                  onClick={() => onChange({ ...data, porosity: isSelected ? undefined : (por.id as PorosityTest) })}
                   className={`w-full p-3.5 rounded-xl text-left border transition-all cursor-pointer flex flex-col justify-between ${
                     isSelected
                       ? 'bg-[#141c30] border-[#f72585] ring-1 ring-[#f72585] shadow-[0_0_10px_rgba(247,37,133,0.25)]'
@@ -459,11 +468,18 @@ export const StepAnaliseVisual: React.FC<StepAnaliseVisualProps> = ({
             <h3 className="text-xs font-bold text-white uppercase tracking-wider">
               4. Espessura do Fio
             </h3>
-            {detected?.thickness && (
-              <span className="text-[9px] px-1.5 py-0.5 rounded bg-purple-950/60 border border-purple-800 text-purple-300 font-semibold flex items-center gap-1">
-                <Sparkles className="w-2.5 h-2.5" /> IA: {detected.thickness}
-              </span>
-            )}
+            <div className="flex items-center gap-1.5">
+              {!data.thickness && (
+                <span className="text-[9px] px-1.5 py-0.5 rounded border border-slate-700 bg-slate-900/60 text-slate-400 font-medium">
+                  Pendente
+                </span>
+              )}
+              {detected?.thickness && (
+                <span className="text-[9px] px-1.5 py-0.5 rounded bg-purple-950/60 border border-purple-800 text-purple-300 font-semibold flex items-center gap-1">
+                  <Sparkles className="w-2.5 h-2.5" /> IA: {detected.thickness}
+                </span>
+              )}
+            </div>
           </div>
           <div className="space-y-2">
             {[
@@ -474,7 +490,7 @@ export const StepAnaliseVisual: React.FC<StepAnaliseVisualProps> = ({
               <button
                 key={th.id}
                 type="button"
-                onClick={() => onChange({ ...data, thickness: th.id as StrandThickness })}
+                onClick={() => onChange({ ...data, thickness: data.thickness === th.id ? undefined : (th.id as StrandThickness) })}
                 className={`w-full p-3 rounded-xl text-left border text-xs transition-all cursor-pointer min-h-[46px] ${
                   data.thickness === th.id
                     ? 'bg-[#141c30] border-[#f72585] text-white font-semibold shadow-[0_0_8px_rgba(247,37,133,0.2)]'
@@ -494,11 +510,18 @@ export const StepAnaliseVisual: React.FC<StepAnaliseVisualProps> = ({
             <h3 className="text-xs font-bold text-white uppercase tracking-wider">
               5. Densidade Capilar
             </h3>
-            {detected?.density && (
-              <span className="text-[9px] px-1.5 py-0.5 rounded bg-blue-950/60 border border-blue-800 text-blue-300 font-semibold flex items-center gap-1">
-                <Sparkles className="w-2.5 h-2.5" /> IA: {detected.density}
-              </span>
-            )}
+            <div className="flex items-center gap-1.5">
+              {!data.density && (
+                <span className="text-[9px] px-1.5 py-0.5 rounded border border-slate-700 bg-slate-900/60 text-slate-400 font-medium">
+                  Pendente
+                </span>
+              )}
+              {detected?.density && (
+                <span className="text-[9px] px-1.5 py-0.5 rounded bg-blue-950/60 border border-blue-800 text-blue-300 font-semibold flex items-center gap-1">
+                  <Sparkles className="w-2.5 h-2.5" /> IA: {detected.density}
+                </span>
+              )}
+            </div>
           </div>
           <div className="space-y-2">
             {[
@@ -509,7 +532,7 @@ export const StepAnaliseVisual: React.FC<StepAnaliseVisualProps> = ({
               <button
                 key={den.id}
                 type="button"
-                onClick={() => onChange({ ...data, density: den.id as HairDensity })}
+                onClick={() => onChange({ ...data, density: data.density === den.id ? undefined : (den.id as HairDensity) })}
                 className={`w-full p-3 rounded-xl text-left border text-xs transition-all cursor-pointer min-h-[46px] ${
                   data.density === den.id
                     ? 'bg-[#141c30] border-[#f72585] text-white font-semibold shadow-[0_0_8px_rgba(247,37,133,0.2)]'
@@ -529,11 +552,18 @@ export const StepAnaliseVisual: React.FC<StepAnaliseVisualProps> = ({
             <h3 className="text-xs font-bold text-white uppercase tracking-wider">
               6. Estado das Pontas
             </h3>
-            {detected?.endsState && (
-              <span className="text-[9px] px-1.5 py-0.5 rounded bg-rose-950/60 border border-rose-800 text-rose-300 font-semibold flex items-center gap-1">
-                <Sparkles className="w-2.5 h-2.5" /> IA: {detected.endsState === 'DUPLAS' ? 'Duplas' : detected.endsState === 'INTEGRAS' ? 'Íntegras' : 'Secas'}
-              </span>
-            )}
+            <div className="flex items-center gap-1.5">
+              {!data.endsState && (
+                <span className="text-[9px] px-1.5 py-0.5 rounded border border-slate-700 bg-slate-900/60 text-slate-400 font-medium">
+                  Pendente
+                </span>
+              )}
+              {detected?.endsState && (
+                <span className="text-[9px] px-1.5 py-0.5 rounded bg-rose-950/60 border border-rose-800 text-rose-300 font-semibold flex items-center gap-1">
+                  <Sparkles className="w-2.5 h-2.5" /> IA: {detected.endsState === 'DUPLAS' ? 'Duplas' : detected.endsState === 'INTEGRAS' ? 'Íntegras' : 'Secas'}
+                </span>
+              )}
+            </div>
           </div>
           <div className="space-y-2">
             {[
@@ -545,7 +575,7 @@ export const StepAnaliseVisual: React.FC<StepAnaliseVisualProps> = ({
               <button
                 key={end.id}
                 type="button"
-                onClick={() => onChange({ ...data, endsState: end.id as EndsState })}
+                onClick={() => onChange({ ...data, endsState: data.endsState === end.id ? undefined : (end.id as EndsState) })}
                 className={`w-full p-3 rounded-xl text-left border text-xs transition-all cursor-pointer min-h-[46px] ${
                   data.endsState === end.id
                     ? 'bg-[#141c30] border-[#f72585] text-white font-semibold shadow-[0_0_8px_rgba(247,37,133,0.2)]'
@@ -569,11 +599,18 @@ export const StepAnaliseVisual: React.FC<StepAnaliseVisualProps> = ({
               <h3 className="text-xs font-bold text-white uppercase tracking-wider">
                 7. Resistência à Tração
               </h3>
-              {detected?.tensileResistance && (
-                <span className="text-[9px] px-1.5 py-0.5 rounded bg-emerald-950/60 border border-emerald-800 text-emerald-300 font-semibold flex items-center gap-1">
-                  <Sparkles className="w-2.5 h-2.5" /> IA: {detected.tensileResistance === 'BOA_RESISTENTE' ? 'Boa' : 'Moderada'}
-                </span>
-              )}
+              <div className="flex items-center gap-1.5">
+                {!data.tensileResistance && (
+                  <span className="text-[9px] px-1.5 py-0.5 rounded border border-slate-700 bg-slate-900/60 text-slate-400 font-medium">
+                    Pendente
+                  </span>
+                )}
+                {detected?.tensileResistance && (
+                  <span className="text-[9px] px-1.5 py-0.5 rounded bg-emerald-950/60 border border-emerald-800 text-emerald-300 font-semibold flex items-center gap-1">
+                    <Sparkles className="w-2.5 h-2.5" /> IA: {detected.tensileResistance === 'BOA_RESISTENTE' ? 'Boa' : 'Moderada'}
+                  </span>
+                )}
+              </div>
             </div>
             <p className="text-[11px] text-slate-400 mt-0.5">Teste físico de força sob mecha úmida.</p>
           </div>
@@ -586,9 +623,9 @@ export const StepAnaliseVisual: React.FC<StepAnaliseVisualProps> = ({
               <button
                 key={tr.id}
                 type="button"
-                onClick={() => onChange({ ...data, tensileResistance: tr.id as any })}
+                onClick={() => onChange({ ...data, tensileResistance: data.tensileResistance === tr.id ? undefined : (tr.id as any) })}
                 className={`w-full p-3 rounded-xl text-left border text-xs transition-all cursor-pointer min-h-[46px] ${
-                  (data.tensileResistance || 'BOA_RESISTENTE') === tr.id
+                  data.tensileResistance === tr.id
                     ? 'bg-[#141c30] border-[#f72585] text-white font-semibold shadow-[0_0_8px_rgba(247,37,133,0.2)]'
                     : 'bg-[#060913] border-[#1a2338] text-slate-300 hover:bg-[#0e1424]'
                 }`}
@@ -607,11 +644,18 @@ export const StepAnaliseVisual: React.FC<StepAnaliseVisualProps> = ({
               <h3 className="text-xs font-bold text-white uppercase tracking-wider">
                 8. Toque e Aspecto
               </h3>
-              {detected?.touchSensation && (
-                <span className="text-[9px] px-1.5 py-0.5 rounded bg-amber-950/60 border border-amber-800 text-amber-300 font-semibold flex items-center gap-1">
-                  <Sparkles className="w-2.5 h-2.5" /> IA
-                </span>
-              )}
+              <div className="flex items-center gap-1.5">
+                {!data.touchSensation && (
+                  <span className="text-[9px] px-1.5 py-0.5 rounded border border-slate-700 bg-slate-900/60 text-slate-400 font-medium">
+                    Pendente
+                  </span>
+                )}
+                {detected?.touchSensation && (
+                  <span className="text-[9px] px-1.5 py-0.5 rounded bg-amber-950/60 border border-amber-800 text-amber-300 font-semibold flex items-center gap-1">
+                    <Sparkles className="w-2.5 h-2.5" /> IA
+                  </span>
+                )}
+              </div>
             </div>
             <p className="text-[11px] text-slate-400 mt-0.5">Sensação sensorial ao manusear a mecha.</p>
           </div>
@@ -625,9 +669,9 @@ export const StepAnaliseVisual: React.FC<StepAnaliseVisualProps> = ({
               <button
                 key={ts.id}
                 type="button"
-                onClick={() => onChange({ ...data, touchSensation: ts.id as any })}
+                onClick={() => onChange({ ...data, touchSensation: data.touchSensation === ts.id ? undefined : (ts.id as any) })}
                 className={`w-full p-2.5 rounded-xl text-left border text-xs transition-all cursor-pointer min-h-[44px] ${
-                  (data.touchSensation || 'ASPERO_RIGIDO') === ts.id
+                  data.touchSensation === ts.id
                     ? 'bg-[#141c30] border-[#f72585] text-white font-semibold shadow-[0_0_8px_rgba(247,37,133,0.2)]'
                     : 'bg-[#060913] border-[#1a2338] text-slate-300 hover:bg-[#0e1424]'
                 }`}
@@ -646,11 +690,18 @@ export const StepAnaliseVisual: React.FC<StepAnaliseVisualProps> = ({
               <h3 className="text-xs font-bold text-white uppercase tracking-wider">
                 9. Frizz & Alinhamento
               </h3>
-              {detected?.frizzLevel && (
-                <span className="text-[9px] px-1.5 py-0.5 rounded bg-purple-950/60 border border-purple-800 text-purple-300 font-semibold flex items-center gap-1">
-                  <Sparkles className="w-2.5 h-2.5" /> IA: {detected.frizzLevel}
-                </span>
-              )}
+              <div className="flex items-center gap-1.5">
+                {!data.frizzLevel && (
+                  <span className="text-[9px] px-1.5 py-0.5 rounded border border-slate-700 bg-slate-900/60 text-slate-400 font-medium">
+                    Pendente
+                  </span>
+                )}
+                {detected?.frizzLevel && (
+                  <span className="text-[9px] px-1.5 py-0.5 rounded bg-purple-950/60 border border-purple-800 text-purple-300 font-semibold flex items-center gap-1">
+                    <Sparkles className="w-2.5 h-2.5" /> IA: {detected.frizzLevel}
+                  </span>
+                )}
+              </div>
             </div>
             <p className="text-[11px] text-slate-400 mt-0.5">Comportamento cuticular frente ao ambiente.</p>
           </div>
@@ -663,9 +714,9 @@ export const StepAnaliseVisual: React.FC<StepAnaliseVisualProps> = ({
               <button
                 key={fr.id}
                 type="button"
-                onClick={() => onChange({ ...data, frizzLevel: fr.id as any })}
+                onClick={() => onChange({ ...data, frizzLevel: data.frizzLevel === fr.id ? undefined : (fr.id as any) })}
                 className={`w-full p-3 rounded-xl text-left border text-xs transition-all cursor-pointer min-h-[46px] ${
-                  (data.frizzLevel || 'MODERADO') === fr.id
+                  data.frizzLevel === fr.id
                     ? 'bg-[#141c30] border-[#f72585] text-white font-semibold shadow-[0_0_8px_rgba(247,37,133,0.2)]'
                     : 'bg-[#060913] border-[#1a2338] text-slate-300 hover:bg-[#0e1424]'
                 }`}

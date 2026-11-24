@@ -1329,22 +1329,57 @@ export function calculateCapillaryScores(
   }
 
   // ============================================================
-  // 29. AVISOS DE DADOS INSUFICIENTES
+  // 29. AVISOS DE DADOS INSUFICIENTES & IDENTIFICAÇÃO DE PENDÊNCIAS
   // ============================================================
 
+  const pendingPhysicalParameters: string[] = [];
+
+  if (!visual.curvature) {
+    pendingPhysicalParameters.push('Curvatura capilar');
+    addWarning('Curvatura capilar pendente de avaliação física.');
+  }
+
+  if (!visual.thickness) {
+    pendingPhysicalParameters.push('Espessura da fibra');
+    addWarning('Espessura do fio pendente de avaliação.');
+  }
+
+  if (!visual.density) {
+    pendingPhysicalParameters.push('Densidade capilar');
+    addWarning('Densidade capilar pendente de avaliação.');
+  }
+
+  if (!visual.elasticity) {
+    pendingPhysicalParameters.push('Teste de elasticidade');
+    addWarning('Teste de elasticidade pendente de exame físico na bancada.');
+  }
+
+  if (!visual.porosity) {
+    pendingPhysicalParameters.push('Teste de porosidade');
+    addWarning('Teste de porosidade pendente de exame físico na bancada.');
+  }
+
+  if (!visual.endsState) {
+    pendingPhysicalParameters.push('Estado das pontas');
+    addWarning('Estado das pontas pendente de avaliação física.');
+  }
+
   if (!visual.tensileResistance) {
+    pendingPhysicalParameters.push('Resistência à tração');
     addWarning(
       'Resistência à tração não preenchida; a avaliação estrutural fica parcialmente limitada.'
     );
   }
 
   if (!visual.touchSensation) {
+    pendingPhysicalParameters.push('Toque e textura');
     addWarning(
       'Avaliação de toque/aspecto não preenchida.'
     );
   }
 
   if (!visual.frizzLevel) {
+    pendingPhysicalParameters.push('Nível de frizz');
     addWarning(
       'Nível de frizz não preenchido; a necessidade de controle de frizz pode estar subestimada.'
     );
@@ -1355,6 +1390,11 @@ export function calculateCapillaryScores(
       'Não há achados de microscopia preenchidos; a análise utiliza os demais dados disponíveis.'
     );
   }
+
+  const isPartial = pendingPhysicalParameters.length > 0;
+  const finalTechnicalJustification = isPartial
+    ? `[AVALIAÇÃO PARCIAL — ${pendingPhysicalParameters.length} parâmetro(s) pendente(s): ${pendingPhysicalParameters.join(', ')}]. Diagnóstico preliminar baseado estritamente nos dados informados até o momento. Não constitui diagnóstico definitivo até a realização dos testes pendentes na bancada. ${technicalJustification}`
+    : technicalJustification;
 
   // ============================================================
   // 30. COMPARAÇÃO EVOLUTIVA — SOMENTE MESMO CLIENTE
@@ -1465,7 +1505,7 @@ export function calculateCapillaryScores(
 
     keyEvidences: evidences,
 
-    technicalJustification,
+    technicalJustification: finalTechnicalJustification,
 
     recommendedTreatmentObjective,
 
@@ -1474,6 +1514,10 @@ export function calculateCapillaryScores(
 
     insufficientDataWarnings:
       warnings.length > 0 ? warnings : undefined,
+
+    isPartialAssessment: isPartial,
+    pendingParametersCount: pendingPhysicalParameters.length,
+    pendingParametersLabels: pendingPhysicalParameters,
 
     evolutionComparison,
 
@@ -1601,7 +1645,7 @@ export function generateSalonProtocol(
       visual.elasticity === 'BAIXA_EMBORRACHADO' ? 'baixa/emborrachada' : 'intermediária'
     }, resistência à tração ${
       visual.tensileResistance === 'FRAGIL_QUEBRADICO' ? 'frágil/quebradiça' : 'moderada'
-    } e pontas ${visual.endsState.toLowerCase().replace('_', ' ')}${
+    } e pontas ${visual.endsState ? visual.endsState.toLowerCase().replace('_', ' ') : 'em avaliação física'}${
       hasBleaching ? ', agravadas por histórico químico de descoloração' : ''
     }. A reposição de aminoácidos é necessária para recuperar a coesão interna, respeitando pausas para não enrijecer o fio.`;
 
@@ -1825,7 +1869,7 @@ export function generateSalonProtocol(
     const suggestedFrequency = '1 sessão a cada 15 dias no salão durante o ciclo de alinhamento';
     const reassessmentPlan = 'Reavaliação em 30 dias avaliando alinhamento cuticular ao microscópio e resposta à umidade';
 
-    const justification = `Indicado pela presença de frizz ${visual.frizzLevel.toLowerCase()}, porosidade ${visual.porosity.toLowerCase()} e ${
+    const justification = `Indicado pela presença de frizz ${visual.frizzLevel ? visual.frizzLevel.toLowerCase() : 'em avaliação'}, porosidade ${visual.porosity ? visual.porosity.toLowerCase() : 'em avaliação'} e ${
       visual.touchSensation === 'ASPERO_RIGIDO' ? 'aspereza ao toque' : 'sensibilidade à umidade'
     }. As cutículas necessitam de nivelamento por pH ácido e preenchimento lipídico para estabilizar a carga eletrostática e reduzir o desalinhamento.`;
 
@@ -2052,7 +2096,7 @@ export function generateSalonProtocol(
 
     const justification = `Indicado pela constatação de toque ${
       visual.touchSensation === 'ASPERO_RIGIDO' ? 'áspero e rígido' : 'ressecado'
-    }, porosidade ${visual.porosity.toLowerCase()} e pontas ${visual.endsState.toLowerCase().replace('_', ' ')}. Os fios necessitam de reposição lipídica para restabelecer a camada cimentícia entre as cutículas e devolver maciez.`;
+    }, porosidade ${visual.porosity ? visual.porosity.toLowerCase() : 'em avaliação'} e pontas ${visual.endsState ? visual.endsState.toLowerCase().replace('_', ' ') : 'em avaliação'}. Os fios necessitam de reposição lipídica para restabelecer a camada cimentícia entre as cutículas e devolver maciez.`;
 
     const professionalObservation =
       'Enluvar mecha por mecha vigorosamente no lavatório para que os óleos penetrem nas escamas. Se o cabelo for fino, dosar a quantidade de óleo finalizador para não pesar.';

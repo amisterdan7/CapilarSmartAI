@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { UserX, Plus } from 'lucide-react';
 import { Header } from './components/Header';
 import { StepProgress, STEPS } from './components/StepProgress';
@@ -51,6 +51,7 @@ import {
   fetchClientsFromFirestore,
   saveClientToFirestore,
   deleteClientFromFirestore,
+  deleteClientCascade,
   fetchEvaluationsFromFirestore,
   saveEvaluationToFirestore,
   deleteEvaluationFromFirestore,
@@ -62,7 +63,11 @@ import {
   importLocalDataToFirestore,
 } from './services/firestoreData';
 import { LocalImportModal } from './components/auth/LocalImportModal';
-import { abortActiveUploads } from './services/storageService';
+import {
+  abortActiveUploads,
+  coordinatedDeletePhoto,
+  clearUserLocalSessionData,
+} from './services/storageService';
 
 
 const DEFAULT_ANAMNESE: AnamneseData = {
@@ -76,17 +81,17 @@ const DEFAULT_ANAMNESE: AnamneseData = {
 };
 
 const DEFAULT_VISUAL: VisualAnalysisData = {
-  curvature: '2A',
-  thickness: 'MEDIO',
-  density: 'MEDIA',
-  elasticity: 'SAUDAVEL',
-  porosity: 'MEDIA',
-  endsState: 'INTEGRAS',
-  tensileResistance: 'BOA_RESISTENTE',
-  touchSensation: 'MACIO_SEDOSO',
-  frizzLevel: 'LEVE',
-  colorCondition: 'NATURAL',
-  rootToTipDifference: 'UNIFORME',
+  curvature: undefined,
+  thickness: undefined,
+  density: undefined,
+  elasticity: undefined,
+  porosity: undefined,
+  endsState: undefined,
+  tensileResistance: undefined,
+  touchSensation: undefined,
+  frizzLevel: undefined,
+  colorCondition: undefined,
+  rootToTipDifference: undefined,
   professionalObservations: '',
   microscope: {
     observedRegion: '',
@@ -212,7 +217,12 @@ export default function App() {
   const [aiInsights, setAiInsights] = useState<AiEvaluationResponse | undefined>(() =>
     initialEvaluation ? initialEvaluation.aiInsights : undefined
   );
+  const [aiNotice, setAiNotice] = useState<string | null>(null);
   const [isLoadingAi, setIsLoadingAi] = useState(false);
+
+  // Controle de troca de profissional e limpeza pós-logout
+  const previousUidRef = useRef<string | null>(null);
+  const loggedOutCleanRef = useRef<boolean>(false);
 
   // Estados de controle da persistência em nuvem e importação local opcional
   const [isLoadingFirestore, setIsLoadingFirestore] = useState(false);
@@ -223,10 +233,23 @@ export default function App() {
     products: number;
   }>({ clients: 0, evaluations: 0, products: 0 });
 
-  // Carrega os dados da profissional autenticada do Cloud Firestore
+  // Carrega os dados da profissional autenticada do Cloud Firestore e isola transições de conta
   useEffect(() => {
-    if (!currentUser?.uid) return;
+    const prevUid = previousUidRef.current;
+    const nextUid = currentUser?.uid || null;
 
+    if (prevUid && prevUid !== nextUid) {
+      if (!nextUid) {
+        loggedOutCleanRef.current = true;
+      }
+      resetApplicationMemory(prevUid);
+    }
+
+    previousUidRef.current = nextUid;
+
+    if (!nextUid) return;
+
+    loggedOutCleanRef.current = false;
     let isMounted = true;
     setIsLoadingFirestore(true);
 
@@ -294,11 +317,12 @@ export default function App() {
     };
   }, [currentUser]);
 
-  // Sync to localStorage com isolamento de namespace
+  // Sync to localStorage com isolamento rigoroso de namespace por profissional (sem vazar após logout)
   useEffect(() => {
     if (currentUser?.uid) {
+      loggedOutCleanRef.current = false;
       localStorage.setItem(`capilar_smart_user_${currentUser.uid}_clients`, JSON.stringify(clients));
-    } else {
+    } else if (!loggedOutCleanRef.current) {
       localStorage.setItem('capilar_smart_clients', JSON.stringify(clients));
     }
   }, [clients, currentUser]);
@@ -306,7 +330,7 @@ export default function App() {
   useEffect(() => {
     if (currentUser?.uid) {
       localStorage.setItem(`capilar_smart_user_${currentUser.uid}_evaluations`, JSON.stringify(evaluations));
-    } else {
+    } else if (!loggedOutCleanRef.current) {
       localStorage.setItem('capilar_smart_evaluations', JSON.stringify(evaluations));
     }
   }, [evaluations, currentUser]);
@@ -314,7 +338,7 @@ export default function App() {
   useEffect(() => {
     if (currentUser?.uid) {
       localStorage.setItem(`capilar_smart_user_${currentUser.uid}_products`, JSON.stringify(products));
-    } else {
+    } else if (!loggedOutCleanRef.current) {
       localStorage.setItem('capilar_smart_products', JSON.stringify(products));
     }
   }, [products, currentUser]);
@@ -322,7 +346,7 @@ export default function App() {
   useEffect(() => {
     if (currentUser?.uid) {
       localStorage.setItem(`capilar_smart_user_${currentUser.uid}_settings`, JSON.stringify(settings));
-    } else {
+    } else if (!loggedOutCleanRef.current) {
       localStorage.setItem('capilar_smart_settings', JSON.stringify(settings));
     }
   }, [settings, currentUser]);
@@ -412,29 +436,92 @@ export default function App() {
   };
 
   const handleToggleArchiveClient = (clientId: string) => {
+    let updatedClient: ClientData | null = null;
     setClients((prev) =>
       prev.map((c) => {
         if (c.id === clientId) {
           const isArchiving = !c.archived;
-          return {
+          updatedClient = {
             ...c,
             archived: isArchiving,
             archivedAt: isArchiving ? new Date().toISOString() : undefined,
           };
+          return updatedClient;
         }
         return c;
       })
     );
+    if (updatedClient && currentUser?.uid) {
+      saveClientToFirestore(updatedClient, currentUser.uid).catch((err) => {
+        console.error('[Firestore] Erro ao arquivar/desarquivar cliente:', err);
+      });
+    }
+  };
+
+  const handleGrantAiConsent = (clientId?: string) => {
+    const targetId = clientId || currentClient?.id;
+    if (!targetId) return;
+    const timestamp = new Date().toISOString();
+
+    let updatedRecord: ClientData | null = null;
+    setClients((prev) =>
+      prev.map((c) => {
+        if (c.id === targetId) {
+          updatedRecord = {
+            ...c,
+            lgpdAiConsent: true,
+            lgpdAiConsentAt: timestamp,
+          };
+          return updatedRecord;
+        }
+        return c;
+      })
+    );
+
+    setCurrentClient((prev) => {
+      if (prev && prev.id === targetId) {
+        const next = {
+          ...prev,
+          lgpdAiConsent: true,
+          lgpdAiConsentAt: timestamp,
+        };
+        updatedRecord = next;
+        return next;
+      }
+      return prev;
+    });
+
+    const clientToPersist = updatedRecord || (currentClient && currentClient.id === targetId ? {
+      ...currentClient,
+      lgpdAiConsent: true,
+      lgpdAiConsentAt: timestamp,
+    } : null);
+
+    if (clientToPersist && currentUser?.uid) {
+      saveClientToFirestore(clientToPersist, currentUser.uid).catch((err) => {
+        console.error('[Firestore] Erro ao persistir consentimento LGPD de IA:', err);
+      });
+    }
   };
 
   const handleDeleteClient = (clientId: string) => {
     const nextClients = clients.filter((c) => c.id !== clientId);
     setClients(nextClients);
-    localStorage.setItem('capilar_smart_clients', JSON.stringify(nextClients));
 
     const nextEvaluations = evaluations.filter((e) => e.clientId !== clientId);
     setEvaluations(nextEvaluations);
-    localStorage.setItem('capilar_smart_evaluations', JSON.stringify(nextEvaluations));
+
+    if (currentUser?.uid) {
+      deleteClientCascade(clientId, currentUser.uid, coordinatedDeletePhoto)
+        .then((res) => {
+          if (!res.success && res.errors.length > 0) {
+            console.warn('[Firestore] Exclusão em cascata concluída com avisos:', res.errors);
+          }
+        })
+        .catch((err) => {
+          console.error('[Firestore] Erro na exclusão em cascata da cliente:', err);
+        });
+    }
 
     if (historyFilterClientId === clientId) {
       setHistoryFilterClientId(undefined);
@@ -529,7 +616,12 @@ export default function App() {
 
     const nextEvaluations = [duplicatedRecord, ...evaluations];
     setEvaluations(nextEvaluations);
-    localStorage.setItem('capilar_smart_evaluations', JSON.stringify(nextEvaluations));
+
+    if (currentUser?.uid) {
+      saveEvaluationToFirestore(duplicatedRecord, currentUser.uid).catch((err) => {
+        console.error('[Firestore] Erro ao salvar avaliação duplicada na nuvem:', err);
+      });
+    }
 
     return duplicatedRecord;
   };
@@ -633,11 +725,12 @@ export default function App() {
   };
 
   const handleUpdateEvaluation = (updatedRecord: FullEvaluationRecord) => {
-    setEvaluations((prev) => {
-      const next = prev.map((e) => (e.id === updatedRecord.id ? updatedRecord : e));
-      localStorage.setItem('capilar_smart_evaluations', JSON.stringify(next));
-      return next;
-    });
+    setEvaluations((prev) => prev.map((e) => (e.id === updatedRecord.id ? updatedRecord : e)));
+    if (currentUser?.uid) {
+      saveEvaluationToFirestore(updatedRecord, currentUser.uid).catch((err) => {
+        console.error('[Firestore] Erro ao atualizar avaliação na nuvem:', err);
+      });
+    }
   };
 
   /**
@@ -730,32 +823,80 @@ export default function App() {
     fetchAiAnalysis(currentClient, anamnese, visual, newScores);
   };
 
+  const buildLocalDeterministicInsight = (
+    c = currentClient,
+    v = visual,
+    s = scores
+  ): AiEvaluationResponse => ({
+    source: 'engine',
+    summary: `Avaliação cosmética para ${c?.name || 'a cliente'}: Cabelo com curvatura ${v?.curvature || 'em verificação'}, apresentando necessidade predominante de ${s?.dominantNeedLabel || 'Tratamento Intensivo'}. Fibras com porosidade ${v?.porosity?.toLowerCase() || 'a confirmar'} e elasticidade ${v?.elasticity?.toLowerCase() || 'a confirmar'}.`,
+    professionalInsight:
+      'Priorizar acidificação suave em lavatório caso haja porosidade elevada ou histórico químico recente. Realizar enluvamento técnico alinhado sem tração excessiva.',
+    activeIngredients: [
+      s?.dominantNeed === 'RECONSTRUCAO' ? 'Queratina Biomimética' : 'Manteiga de Murumuru',
+      'Ácido Lático',
+      'Pantenol (Pró-Vitamina B5)',
+    ],
+    cronogramaSchedule: ['Hidratação', 'Nutrição', 'Hidratação', 'Reconstrução'],
+    homeCareTip:
+      'Utilizar protetor térmico antes de ferramentas de calor e evitar água excessivamente quente na lavagem.',
+  });
+
   const fetchAiAnalysis = async (
     c = currentClient,
     a = anamnese,
     v = visual,
-    s = scores
+    s = scores,
+    overrideAiConsent?: boolean
   ) => {
+    setAiNotice(null);
+    const hasAiConsent = overrideAiConsent ?? Boolean(c?.lgpdAiConsent);
+
+    if (!currentUser) {
+      setAiInsights(buildLocalDeterministicInsight(c, v, s));
+      setAiNotice('Sessão local/offline: parecer gerado pelo motor determinístico local. Faça login Firebase para utilizar o Gemini em nuvem.');
+      return;
+    }
+
+    if (!hasAiConsent) {
+      setAiInsights(buildLocalDeterministicInsight(c, v, s));
+      setAiNotice('Consentimento LGPD para IA não autorizado pela cliente: exibindo apenas o motor local.');
+      return;
+    }
+
     setIsLoadingAi(true);
     try {
+      const idToken = await currentUser.getIdToken();
       const res = await fetch('/api/ai-analysis', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
         body: JSON.stringify({
           client: c,
           anamnese: a,
           visual: v,
           scores: s,
+          lgpdAiConsent: true,
         }),
       });
 
       if (res.ok) {
-        const data = await res.json();
+        const data: AiEvaluationResponse = await res.json();
         setAiInsights(data);
+        if (data.source !== 'ai' && data.source !== 'ai-raw') {
+          setAiNotice('Gemini em nuvem indisponível no momento; utilizado motor especialista local como fallback.');
+        }
+      } else {
+        const errBody = await res.json().catch(() => ({}));
+        setAiInsights(buildLocalDeterministicInsight(c, v, s));
+        setAiNotice(errBody?.error || 'Falha na autenticação ou resposta da IA em nuvem; exibindo motor local.');
       }
     } catch (err) {
       console.warn('AI analysis fallback triggered:', err);
-      // Deterministic fallback already handled by client engine
+      setAiInsights(buildLocalDeterministicInsight(c, v, s));
+      setAiNotice('Falha de rede ao consultar Gemini; exibindo parecer do motor local.');
     } finally {
       setIsLoadingAi(false);
     }
@@ -888,16 +1029,19 @@ export default function App() {
     localStorage.removeItem('capilar_smart_settings');
   };
 
-  // Purga completa de memória no logout (Zero Data Residue)
-  const resetApplicationMemory = () => {
+  // Purga completa de memória e caches locais no logout ou troca de profissional (Zero Data Residue)
+  const resetApplicationMemory = (uidToClear?: string | null) => {
     abortActiveUploads();
     setCurrentClient(null);
     setSelectedReportEvaluation(null);
+    setHistoryFilterClientId(undefined);
     setCurrentEvaluationId(`eval-${Date.now()}`);
     setPreviousEvaluationId(undefined);
     setAnamnese(DEFAULT_ANAMNESE);
     setVisual(DEFAULT_VISUAL);
     setAiInsights(undefined);
+    setAiNotice(null);
+    setCompletedSteps(new Set(['CLIENTE']));
     setIsProductsModalOpen(false);
     setIsSettingsModalOpen(false);
     setIsAuthModalOpen(false);
@@ -905,21 +1049,25 @@ export default function App() {
     setIsGalleryModalOpen(false);
     setCurrentStep('INICIO');
 
-    // Restaura o ambiente local legado sem perdas
-    const savedClients = localStorage.getItem('capilar_smart_clients');
-    const savedEvaluations = localStorage.getItem('capilar_smart_evaluations');
-    const savedProducts = localStorage.getItem('capilar_smart_products');
-    const savedSettings = localStorage.getItem('capilar_smart_settings');
+    // Zera listas em memória imediatamente para impedir exposição a outra profissional
+    setClients([]);
+    setEvaluations([]);
+    setProducts(INITIAL_PRODUCTS);
+    setSettings(INITIAL_SETTINGS);
 
-    setClients(savedClients ? JSON.parse(savedClients) : INITIAL_CLIENTS);
-    setEvaluations(savedEvaluations ? JSON.parse(savedEvaluations) : INITIAL_EVALUATIONS);
-    setProducts(savedProducts ? JSON.parse(savedProducts) : INITIAL_PRODUCTS);
-    setSettings(savedSettings ? JSON.parse(savedSettings) : INITIAL_SETTINGS);
+    if (uidToClear) {
+      clearUserLocalSessionData(uidToClear).catch((err) => {
+        console.warn('[Logout Cleanup] Falha ao limpar caches locais da sessão:', err);
+      });
+    }
   };
 
   const handleLogout = async () => {
     try {
-      resetApplicationMemory();
+      const activeUid = currentUser?.uid || previousUidRef.current;
+      loggedOutCleanRef.current = true;
+      previousUidRef.current = null;
+      resetApplicationMemory(activeUid);
       await signOut();
     } catch (err) {
       console.error('Erro ao encerrar sessão da profissional:', err);
@@ -1107,6 +1255,14 @@ export default function App() {
             data={visual}
             clientName={currentClient?.name}
             hairGoal={currentClient?.hairGoal}
+            isAuthenticated={Boolean(currentUser)}
+            getIdToken={currentUser ? () => currentUser.getIdToken() : undefined}
+            lgpdAiConsent={Boolean(currentClient?.lgpdAiConsent)}
+            onGrantAiConsent={() => handleGrantAiConsent(currentClient?.id)}
+            onOpenAuthModal={() => {
+              setAuthModalMode('login');
+              setIsAuthModalOpen(true);
+            }}
             onChange={(newV) => {
               setVisual(newV);
               updateCalculations(anamnese, newV, currentClient, evaluations);
@@ -1139,6 +1295,18 @@ export default function App() {
             visual={visual}
             scores={scores}
             aiInsights={aiInsights}
+            aiNotice={aiNotice}
+            isAuthenticated={Boolean(currentUser)}
+            onGrantAiConsent={() => {
+              if (currentClient) {
+                handleGrantAiConsent(currentClient.id);
+                fetchAiAnalysis({ ...currentClient, lgpdAiConsent: true }, anamnese, visual, scores, true);
+              }
+            }}
+            onOpenAuthModal={() => {
+              setAuthModalMode('login');
+              setIsAuthModalOpen(true);
+            }}
             isLoadingAi={isLoadingAi}
             onGenerateAiAnalysis={() => fetchAiAnalysis()}
             onBack={() => setCurrentStep('PONTUACAO')}

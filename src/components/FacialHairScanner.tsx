@@ -36,6 +36,11 @@ interface FacialHairScannerProps {
   currentVisualData?: VisualAnalysisData;
   existingAnalysis?: FacialHairAnalysisResult;
   existingImage?: string;
+  isAuthenticated?: boolean;
+  getIdToken?: () => Promise<string | null>;
+  lgpdAiConsent?: boolean;
+  onGrantAiConsent?: () => void;
+  onOpenAuthModal?: () => void;
   onAnalysisComplete: (result: FacialHairAnalysisResult, imageBase64: string) => void;
   onApplyCurvature?: (curvature: CurvatureType) => void;
   onApplyAllDetectedAnalysis?: (analysis: DetectedCapillaryAnalysis) => void;
@@ -51,6 +56,11 @@ export const FacialHairScanner: React.FC<FacialHairScannerProps> = ({
   currentVisualData,
   existingAnalysis,
   existingImage,
+  isAuthenticated = false,
+  getIdToken,
+  lgpdAiConsent = false,
+  onGrantAiConsent,
+  onOpenAuthModal,
   onAnalysisComplete,
   onApplyCurvature,
   onApplyAllDetectedAnalysis,
@@ -88,9 +98,23 @@ export const FacialHairScanner: React.FC<FacialHairScannerProps> = ({
     };
   }, [stopCamera]);
 
+  useEffect(() => {
+    setSelectedImage(existingImage || null);
+  }, [existingImage]);
+
+  const canUseAiVision = lgpdAiConsent === true && isAuthenticated && Boolean(getIdToken);
+
   // Start live camera stream
   const startCamera = async (mode: 'user' | 'environment' = 'user') => {
     setErrorMsg(null);
+    if (lgpdAiConsent !== true) {
+      setErrorMsg('Autorize o consentimento LGPD para Análise por IA antes de capturar ou enviar fotos para leitura automática.');
+      return;
+    }
+    if (!isAuthenticated || !getIdToken) {
+      setErrorMsg('Faça login com sua conta profissional Firebase para utilizar a leitura visual por Inteligência Artificial.');
+      return;
+    }
     stopCamera();
     try {
       if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
@@ -193,39 +217,56 @@ export const FacialHairScanner: React.FC<FacialHairScannerProps> = ({
 
   // Trigger server-side multimodal AI analysis
   const triggerAnalysis = async (imageBase64: string) => {
+    if (lgpdAiConsent !== true) {
+      setErrorMsg('Consentimento LGPD para análise por IA não concedido. Autorize o termo abaixo ou realize o exame manual na bancada.');
+      return;
+    }
+    if (!isAuthenticated || !getIdToken) {
+      setErrorMsg('Autenticação Firebase obrigatória para análise visual por IA. Faça login ou preencha os parâmetros manualmente.');
+      return;
+    }
+
     setIsAnalyzing(true);
     setErrorMsg(null);
     setAppliedAll(false);
     setAppliedNotes(false);
 
     try {
+      const idToken = await getIdToken();
+      if (!idToken) {
+        throw new Error('Sessão Firebase expirada. Faça login novamente para usar a IA.');
+      }
+
       const response = await fetch('/api/ai-hair-face-analysis', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
         },
         body: JSON.stringify({
           imageBase64,
           clientName: clientName || 'Cliente',
           hairGoal: hairGoal || 'Harmonização e Tratamento',
+          lgpdAiConsent: true,
         }),
       });
 
       if (!response.ok) {
-        throw new Error(`Falha no servidor: ${response.statusText}`);
+        const errBody = await response.json().catch(() => ({}));
+        throw new Error(errBody?.error || `Falha no servidor (${response.status})`);
       }
 
       const result: FacialHairAnalysisResult = await response.json();
       onAnalysisComplete(result, imageBase64);
 
-      // Auto-apply all 9 parameters if callback provided
-      if (result.detectedAnalysis && onApplyAllDetectedAnalysis) {
+      // Auto-apply only genuinely detected parameters if callback provided
+      if (result.detectedAnalysis && Object.keys(result.detectedAnalysis).length > 0 && onApplyAllDetectedAnalysis) {
         onApplyAllDetectedAnalysis(result.detectedAnalysis);
         setAppliedAll(true);
       }
     } catch (err: any) {
       console.error('Erro na análise facial por IA:', err);
-      setErrorMsg('Não foi possível concluir a leitura automática. Você pode tentar novamente com outra foto.');
+      setErrorMsg(err?.message || 'Não foi possível concluir a leitura automática. Você pode preencher os parâmetros manualmente ou tentar outra foto.');
     } finally {
       setIsAnalyzing(false);
     }
@@ -250,7 +291,7 @@ export const FacialHairScanner: React.FC<FacialHairScannerProps> = ({
     if (!existingAnalysis || !onAppendNotes) return;
     const d = existingAnalysis.detectedAnalysis;
     const reportText = `[Laudo Machine Learning]:\n` +
-      `1. Curvatura: ${d?.curvature || existingAnalysis.hairCurvatureDetected || '2B'} (${d?.curvatureReason || ''})\n` +
+      `1. Curvatura: ${d?.curvature || existingAnalysis.hairCurvatureDetected || 'Pendente de avaliação física'} (${d?.curvatureReason || ''})\n` +
       `2. Elasticidade: ${getElasticityLabel(d?.elasticity)} (${d?.elasticityReason || ''})\n` +
       `3. Porosidade: ${getPorosityLabel(d?.porosity)} (${d?.porosityReason || ''})\n` +
       `4. Espessura: ${getThicknessLabel(d?.thickness)} (${d?.thicknessReason || ''})\n` +
@@ -288,7 +329,7 @@ export const FacialHairScanner: React.FC<FacialHairScannerProps> = ({
       case 'BAIXA_EMBORRACHADO':
         return 'Baixa / Emborrachado';
       default:
-        return val || 'Média';
+        return val || 'Pendente de avaliação física';
     }
   };
 
@@ -301,7 +342,7 @@ export const FacialHairScanner: React.FC<FacialHairScannerProps> = ({
       case 'ALTA':
         return 'Alta (Cutículas Abertas)';
       default:
-        return val || 'Média';
+        return val || 'Pendente de avaliação física';
     }
   };
 
@@ -314,7 +355,7 @@ export const FacialHairScanner: React.FC<FacialHairScannerProps> = ({
       case 'GROSSO':
         return 'Grosso / Robusto';
       default:
-        return val || 'Médio';
+        return val || 'Pendente de avaliação física';
     }
   };
 
@@ -327,7 +368,7 @@ export const FacialHairScanner: React.FC<FacialHairScannerProps> = ({
       case 'ALTA':
         return 'Alta Densidade';
       default:
-        return val || 'Média';
+        return val || 'Pendente de avaliação física';
     }
   };
 
@@ -342,7 +383,7 @@ export const FacialHairScanner: React.FC<FacialHairScannerProps> = ({
       case 'MULTIPLAS_ESFARELADAS':
         return 'Esfareladas / Múltiplas';
       default:
-        return val || 'Pontas Duplas';
+        return val || 'Pendente de avaliação física';
     }
   };
 
@@ -355,7 +396,7 @@ export const FacialHairScanner: React.FC<FacialHairScannerProps> = ({
       case 'FRAGIL_QUEBRADICO':
         return 'Frágil / Rompe Fácil';
       default:
-        return val || 'Moderada';
+        return val || 'Pendente de avaliação física';
     }
   };
 
@@ -370,7 +411,7 @@ export const FacialHairScanner: React.FC<FacialHairScannerProps> = ({
       case 'FRAGIL_QUEBRADICO':
         return 'Frágil & Quebradiço';
       default:
-        return val || 'Áspero & Rígido';
+        return val || 'Pendente de avaliação física';
     }
   };
 
@@ -383,24 +424,29 @@ export const FacialHairScanner: React.FC<FacialHairScannerProps> = ({
       case 'INTENSO':
         return 'Intenso / Desalinhado';
       default:
-        return val || 'Moderado';
+        return val || 'Pendente de avaliação física';
     }
   };
 
   const generateTextReport = () => {
     if (!existingAnalysis) return '';
     const d = existingAnalysis.detectedAnalysis;
+    const originLabel =
+      existingAnalysis.source === 'ai'
+        ? 'Gemini Vision IA (Nuvem)'
+        : 'Visagismo Local (Fallback — sem parâmetros de fibra inventados)';
     return `=======================================================
 LAUDO TÉCNICO DE ANÁLISE CAPILAR & VISAGISMO
 CAPILAR SMART IA • PROJETO INTEGRADOR
 =======================================================
 Cliente: ${clientName || 'Cliente'}
 Objetivo: ${hairGoal || 'Harmonização e Tratamento'}
+Origem da Leitura: ${originLabel}
 Data da Análise: ${new Date().toLocaleDateString('pt-BR')}
 
 --- DIAGNÓSTICO DAS 9 ETAPAS DE BANCADA ---
-1. Classificação da Curvatura (Tabela Internacional): ${d?.curvature || existingAnalysis.hairCurvatureDetected || '2B'}
-   • Parecer: ${d?.curvatureReason || 'Classificado conforme Tabela Internacional.'}
+1. Classificação da Curvatura (Tabela Internacional): ${d?.curvature || existingAnalysis.hairCurvatureDetected || 'Pendente de avaliação física'}
+   • Parecer: ${d?.curvatureReason || (d?.curvature ? 'Classificado conforme Tabela Internacional.' : 'Curvatura capilar pendente de verificação física na bancada.')}
 
 2. Teste de Elasticidade: ${getElasticityLabel(d?.elasticity)}
    • Parecer: ${d?.elasticityReason || 'Comportamento elástico e resposta cortical avaliados.'}
@@ -477,7 +523,22 @@ Data da Análise: ${new Date().toLocaleDateString('pt-BR')}
 
         {/* Action badges or reset */}
         {existingAnalysis && (
-          <div className="flex items-center gap-2 self-start sm:self-auto">
+          <div className="flex items-center flex-wrap gap-2 self-start sm:self-auto">
+            {existingAnalysis.source === 'ai' ? (
+              <span
+                data-testid="vision-source-badge"
+                className="px-2.5 py-1 rounded-lg bg-cyan-500/15 border border-cyan-500/40 text-cyan-300 text-xs font-semibold flex items-center gap-1.5"
+              >
+                <Sparkles className="w-3.5 h-3.5" /> Gemini Vision IA (Nuvem)
+              </span>
+            ) : (
+              <span
+                data-testid="vision-source-badge"
+                className="px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-500/40 text-amber-300 text-xs font-semibold flex items-center gap-1.5"
+              >
+                <ShieldCheck className="w-3.5 h-3.5" /> Visagismo Local (Fallback)
+              </span>
+            )}
             <span className="px-2.5 py-1 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 text-xs font-semibold flex items-center gap-1.5">
               <CheckCircle2 className="w-3.5 h-3.5" /> 9 Etapas Classificadas
             </span>
@@ -492,6 +553,54 @@ Data da Análise: ${new Date().toLocaleDateString('pt-BR')}
           </div>
         )}
       </div>
+
+      {/* LGPD AI Consent & Auth Gate Banner */}
+      {(!lgpdAiConsent || !isAuthenticated) && !isAnalyzing && (
+        <div className="mb-4 p-4 rounded-xl bg-[#070b16] border border-amber-500/35 text-xs space-y-3 animate-fadeIn">
+          {!isAuthenticated && (
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-amber-200">
+              <div className="flex items-start gap-2">
+                <ShieldCheck className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                <span>
+                  <strong>Login Firebase necessário para IA em nuvem:</strong> Entre na sua conta profissional para enviar imagens à leitura automática. O preenchimento manual da bancada continua disponível abaixo.
+                </span>
+              </div>
+              {onOpenAuthModal && (
+                <button
+                  type="button"
+                  onClick={onOpenAuthModal}
+                  className="shrink-0 px-3 py-1.5 rounded-lg bg-[#f72585] hover:brightness-110 text-white font-bold text-xs cursor-pointer"
+                >
+                  Fazer Login
+                </button>
+              )}
+            </div>
+          )}
+
+          {!lgpdAiConsent && (
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-1 border-t border-[#182136] text-slate-200">
+              <div className="flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 text-[#f72585] shrink-0 mt-0.5" />
+                <span>
+                  <strong>Consentimento LGPD para IA pendente:</strong> Para analisar foto da cliente por Inteligência Artificial, confirme que ela autorizou o processamento da imagem.
+                </span>
+              </div>
+              {onGrantAiConsent && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setErrorMsg(null);
+                    onGrantAiConsent();
+                  }}
+                  className="shrink-0 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs cursor-pointer"
+                >
+                  Autorizar IA para esta Cliente (LGPD)
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Error alert */}
       {errorMsg && (
@@ -600,7 +709,18 @@ Data da Análise: ${new Date().toLocaleDateString('pt-BR')}
           {/* Option 2: Upload Photo */}
           <button
             type="button"
-            onClick={() => fileInputRef.current?.click()}
+            onClick={() => {
+              setErrorMsg(null);
+              if (lgpdAiConsent !== true) {
+                setErrorMsg('Autorize o consentimento LGPD para Análise por IA antes de enviar fotos da cliente.');
+                return;
+              }
+              if (!canUseAiVision) {
+                setErrorMsg('Faça login com sua conta profissional Firebase para utilizar a análise visual por IA.');
+                return;
+              }
+              fileInputRef.current?.click();
+            }}
             className="flex flex-col items-center justify-center p-6 rounded-xl bg-gradient-to-b from-[#13192c] to-[#0c101d] border border-[#1f283d] hover:border-cyan-500/60 hover:shadow-[0_0_20px_rgba(6,182,212,0.15)] transition-all cursor-pointer group text-center space-y-3"
           >
             <div className="w-13 h-13 rounded-2xl bg-cyan-500/15 border border-cyan-500/30 flex items-center justify-center text-cyan-400 group-hover:scale-110 transition-transform shadow-[0_0_12px_rgba(6,182,212,0.2)]">
@@ -774,7 +894,7 @@ Data da Análise: ${new Date().toLocaleDateString('pt-BR')}
                           <Layers className="w-3.5 h-3.5 text-[#f72585]" /> Curvatura Estimada:
                         </span>
                         <span className="font-extrabold text-[#ff66b2] bg-[#f72585]/15 px-2 py-0.5 rounded border border-[#f72585]/30">
-                          {detected?.curvature || existingAnalysis.hairCurvatureDetected || '2B'}
+                          {detected?.curvature || existingAnalysis.hairCurvatureDetected || 'Pendente'}
                         </span>
                       </div>
                       {existingAnalysis.apparentHairCondition && (
@@ -812,11 +932,11 @@ Data da Análise: ${new Date().toLocaleDateString('pt-BR')}
                             <Layers className="w-3.5 h-3.5 text-[#f72585]" /> 1. Classificação da Curvatura (Tabela Internacional):
                           </span>
                           <span className="px-2 py-0.5 rounded bg-[#f72585]/20 text-[#ff66b2] font-black border border-[#f72585]/40 text-xs">
-                            {detected?.curvature || existingAnalysis.hairCurvatureDetected || '2B'}
+                            {detected?.curvature || existingAnalysis.hairCurvatureDetected || 'Pendente de avaliação física'}
                           </span>
                         </div>
                         <p className="text-slate-300 text-xs leading-relaxed pl-5">
-                          {detected?.curvatureReason || 'Classificado conforme o padrão morfológico da Tabela Internacional.'}
+                          {detected?.curvatureReason || (detected?.curvature ? 'Classificado conforme o padrão morfológico da Tabela Internacional.' : 'Curvatura capilar pendente de verificação física na bancada.')}
                         </p>
                       </div>
 
@@ -1054,7 +1174,7 @@ Data da Análise: ${new Date().toLocaleDateString('pt-BR')}
                   </div>
                   <div className="flex items-center justify-between mt-1">
                     <span className="text-xl font-black text-white tracking-wide">
-                      {detected?.curvature || existingAnalysis.hairCurvatureDetected || '2B'}
+                      {detected?.curvature || existingAnalysis.hairCurvatureDetected || 'Pendente'}
                     </span>
                     <span className="text-[10px] px-2 py-0.5 rounded bg-[#f72585]/20 text-[#ff66b2] font-semibold border border-[#f72585]/40">
                       Tabela Internacional

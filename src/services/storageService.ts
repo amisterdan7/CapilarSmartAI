@@ -95,6 +95,27 @@ interface PendingUploadItem {
 
 // Controller global de cancelamento para cancelamento gracioso no logout
 let activeUploadController: AbortController | null = null;
+const trackedBlobUrls = new Set<string>();
+
+export const createTrackedObjectURL = (blob: Blob): string => {
+  const url = URL.createObjectURL(blob);
+  trackedBlobUrls.add(url);
+  return url;
+};
+
+export const revokeTrackedBlobUrls = (): number => {
+  let count = 0;
+  for (const url of trackedBlobUrls) {
+    try {
+      URL.revokeObjectURL(url);
+      count++;
+    } catch {
+      // ignore
+    }
+  }
+  trackedBlobUrls.clear();
+  return count;
+};
 
 export const abortActiveUploads = () => {
   if (activeUploadController) {
@@ -102,6 +123,102 @@ export const abortActiveUploads = () => {
     activeUploadController = null;
     console.info('[StorageService] Uploads ativos abortados por logout.');
   }
+};
+
+export interface LocalCleanupReport {
+  clearedLocalStorageKeys: string[];
+  clearedSessionStorage: boolean;
+  clearedIndexedDbCache: boolean;
+  revokedBlobUrls: number;
+}
+
+/**
+ * Purga os dados locais da sessão da profissional ao realizar logout ou troca de conta:
+ * - Aborta uploads pendentes
+ * - Revoga URLs temporárias (blob:) em memória
+ * - Remove todas as chaves namespaced da profissional em localStorage
+ * - Limpa sessionStorage
+ * - Limpa o cache de fotografias (cached_photos) no IndexedDB isolado da profissional
+ */
+export const clearUserLocalSessionData = async (
+  uid?: string | null,
+  options?: { purgeOfflineQueue?: boolean }
+): Promise<LocalCleanupReport> => {
+  abortActiveUploads();
+  const revokedBlobUrls = revokeTrackedBlobUrls();
+  const clearedLocalStorageKeys: string[] = [];
+
+  if (typeof window !== 'undefined' && window.localStorage) {
+    if (uid) {
+      const prefix = `capilar_smart_user_${uid}_`;
+      const exactKeys = new Set<string>([
+        `${prefix}clients`,
+        `${prefix}evaluations`,
+        `${prefix}products`,
+        `${prefix}settings`,
+        `${prefix}consents`,
+        `capilar_smart_prompt_dismissed_${uid}`,
+      ]);
+
+      for (let i = 0; i < window.localStorage.length; i++) {
+        const key = window.localStorage.key(i);
+        if (key && key.startsWith(prefix)) {
+          exactKeys.add(key);
+        }
+      }
+
+      for (const key of exactKeys) {
+        if (window.localStorage.getItem(key) !== null) {
+          window.localStorage.removeItem(key);
+          clearedLocalStorageKeys.push(key);
+        }
+      }
+    }
+  }
+
+  let clearedSessionStorage = false;
+  if (typeof window !== 'undefined' && window.sessionStorage) {
+    try {
+      window.sessionStorage.clear();
+      clearedSessionStorage = true;
+    } catch {
+      // ignore
+    }
+  }
+
+  let clearedIndexedDbCache = false;
+  if (uid && typeof window !== 'undefined' && window.indexedDB) {
+    try {
+      const idb = await openUserIndexedDB(uid);
+      const storesToClear = options?.purgeOfflineQueue
+        ? ['cached_photos', 'pending_uploads', 'pending_deletions']
+        : ['cached_photos'];
+      await new Promise<void>((resolve, reject) => {
+        const tx = idb.transaction(storesToClear, 'readwrite');
+        for (const storeName of storesToClear) {
+          tx.objectStore(storeName).clear();
+        }
+        tx.oncomplete = () => {
+          idb.close();
+          resolve();
+        };
+        tx.onerror = () => {
+          idb.close();
+          reject(tx.error);
+        };
+      });
+      clearedIndexedDbCache = true;
+    } catch {
+      // IndexedDB indisponível ou não inicializado
+    }
+  }
+
+  return {
+    clearedLocalStorageKeys,
+    clearedSessionStorage,
+    clearedIndexedDbCache,
+    revokedBlobUrls,
+  };
 };
 
 // ==========================================
@@ -191,9 +308,9 @@ export const uploadClinicalPhoto = async ({
       storagePath: fullPath,
       thumbStoragePath: thumbPath,
       originalStoragePath: origPath,
-      downloadUrl: URL.createObjectURL(processed.optimizedBlob),
-      thumbnailUrl: URL.createObjectURL(processed.thumbnailBlob),
-      originalDownloadUrl: URL.createObjectURL(processed.originalBlob),
+      downloadUrl: createTrackedObjectURL(processed.optimizedBlob),
+      thumbnailUrl: createTrackedObjectURL(processed.thumbnailBlob),
+      originalDownloadUrl: createTrackedObjectURL(processed.originalBlob),
       width: processed.width,
       height: processed.height,
       fileSizeBytes: processed.optimizedSizeBytes,
@@ -486,9 +603,9 @@ export const fetchClientPhotosWithOfflineSupport = async (
             storagePath: `photos/${professionalId}/clients/${clientId}/${item.id}_full.webp`,
             thumbStoragePath: `photos/${professionalId}/clients/${clientId}/${item.id}_thumb.webp`,
             originalStoragePath: `photos/${professionalId}/clients/${clientId}/${item.id}_orig.${item.originalExtension}`,
-            downloadUrl: URL.createObjectURL(item.optimizedBlob),
-            thumbnailUrl: URL.createObjectURL(item.thumbnailBlob),
-            originalDownloadUrl: URL.createObjectURL(item.originalBlob),
+            downloadUrl: createTrackedObjectURL(item.optimizedBlob),
+            thumbnailUrl: createTrackedObjectURL(item.thumbnailBlob),
+            originalDownloadUrl: createTrackedObjectURL(item.originalBlob),
             width: item.width,
             height: item.height,
             fileSizeBytes: item.fileSizeBytes,

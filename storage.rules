@@ -27,8 +27,8 @@ service firebase.storage {
       // Leitura estrita: apenas a profissional proprietária autenticada
       allow read: if isOwner(uid);
 
-      // Upload: limitado a 5MB, formatos de imagem válidos e metadados obrigatórios de rastreabilidade
-      allow create: if isOwner(uid) && isValidClientImage();
+      // Upload: limitado a 5MB, formatos de imagem válidos, metadados obrigatórios e objeto inexistente (anti-sobrescrita)
+      allow create: if isOwner(uid) && isValidClientImage() && resource == null;
 
       // Imutabilidade clínica: fotos de prontuário não podem ser sobrescritas
       allow update: if false;
@@ -43,7 +43,7 @@ service firebase.storage {
     // ==========================================
     match /photos/{uid}/{allPaths=**} {
       allow read: if isOwner(uid);
-      allow create: if isOwner(uid) && request.resource.size <= 5 * 1024 * 1024 && request.resource.contentType.matches('image/(jpeg|jpg|png|webp)');
+      allow create: if isOwner(uid) && request.resource.size <= 5 * 1024 * 1024 && request.resource.contentType.matches('image/(jpeg|jpg|png|webp)') && resource == null;
       allow update: if false;
       allow delete: if isOwner(uid);
     }

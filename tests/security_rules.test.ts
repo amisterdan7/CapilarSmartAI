@@ -41,9 +41,9 @@ export async function runFullSecuritySuite(): Promise<{
 
   let testEnv: RulesTestEnvironment;
 
-  const firestoreHostEnv = process.env.FIRESTORE_EMULATOR_HOST || '127.0.0.1:8080';
+  const firestoreHostEnv = process.env.FIRESTORE_EMULATOR_HOST || '127.0.0.1:8088';
   const [fHost, fPortStr] = firestoreHostEnv.split(':');
-  const firestorePort = parseInt(fPortStr || '8080', 10);
+  const firestorePort = parseInt(fPortStr || '8088', 10);
 
   const storageHostEnv = process.env.FIREBASE_STORAGE_EMULATOR_HOST || '127.0.0.1:9199';
   const [sHost, sPortStr] = storageHostEnv.split(':');
@@ -610,15 +610,51 @@ export async function runFullSecuritySuite(): Promise<{
     'Profissional A obteve acesso à sua própria foto através de sessão autenticada.'
   );
 
-  await testAssertion(
-    'ST_35_STORAGE_LEGITIMATE_UPDATE',
-    'Storage: Atualização/Substituição legítima de fotografia pela proprietária',
-    'STORAGE',
-    'ISOLAMENTO',
-    'SUCCEED',
-    () => storageA.ref(photoPathProfA).put(sampleJpegData, { contentType: 'image/webp' }),
-    'Profissional A atualizou sua foto existente mantendo formato permitido.'
-  );
+  // [ST 35] Imutabilidade Clínica: Proibição de Sobrescrita de Fotografia Existente (allow update: if false)
+  let st35Status: 'APROVADO' | 'REJEITADO' = 'APROVADO';
+  let st35Detail = '';
+  try {
+    const immutabilityPath = `photos/${uidProfA}/clients/c1/foto_clinica_imutavel.jpg`;
+    const initialBinary = Buffer.from('CONTEUDO_ORIGINAL_TRICOSCOPIA_HASH_12345');
+    const alteredBinary = Buffer.from('CONTEUDO_SOBRESCRITO_MALICIOSO_MODIFICADO');
+
+    // 1. Criar fotografia de teste em caminho exclusivo da profissional A
+    const fileRef = storageA.ref(immutabilityPath);
+    await assertSucceeds(Promise.resolve(fileRef.put(initialBinary, { contentType: 'image/jpeg' })));
+
+    // 2 & 3. Consultar metadados e confirmar que o arquivo realmente existe
+    const initialMeta = await assertSucceeds(fileRef.getMetadata());
+    if (!initialMeta || initialMeta.size !== initialBinary.length) {
+      throw new Error('Arquivo original não foi criado com o tamanho esperado.');
+    }
+
+    // 4 & 5. Tentar sobrescrever o mesmo caminho com outro conteúdo (deve falhar por allow update: if false)
+    await assertFails(Promise.resolve(fileRef.put(alteredBinary, { contentType: 'image/jpeg' })));
+
+    // 6 & 7. Consultar novamente os metadados para confirmar que o arquivo original permanece intacto
+    const postAttemptMeta = await assertSucceeds(fileRef.getMetadata());
+    if (postAttemptMeta.size !== initialBinary.length) {
+      throw new Error('Integridade violada: o tamanho do arquivo original foi alterado após tentativa de sobrescrita.');
+    }
+
+    // 8. Confirmar que o download URL ainda responde para a dona legítima
+    await assertSucceeds(fileRef.getDownloadURL());
+
+    st35Detail = 'Sobrescrita barrada pela regra allow update: if false. O arquivo original permaneceu intacto com tamanho preservado.';
+  } catch (err: unknown) {
+    st35Status = 'REJEITADO';
+    st35Detail = `Falha na verificação de imutabilidade: ${(err as Error)?.message || String(err)}`;
+  }
+
+  results.push({
+    code: 'ST_35_STORAGE_UPDATE_BLOCKED_IMMUTABILITY',
+    name: 'Storage: Bloqueio estrito de sobrescrita de fotografia existente (Imutabilidade Clínica)',
+    emulator: 'STORAGE',
+    category: 'ISOLAMENTO',
+    expectedOutcome: 'ASSERT_FAILS',
+    executionStatus: st35Status,
+    details: st35Detail,
+  });
 
   // [ST 36-38] Tentativas Cruzadas entre Profissionais (Cross-tenant no Storage)
   await testAssertion(
